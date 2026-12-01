@@ -1,0 +1,110 @@
+using GameEngine.Abstractions;
+using GameEngine.Runtime;
+
+namespace GameEngine.Serialization;
+
+public static class GameSessionSerializationExtensions
+{
+    public static GameSnapshot Snapshot(this GameSession session)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        return GameSnapshotFactory.Capture(session);
+    }
+}
+
+/// <summary>
+/// Host-операции FR-17: Pause/Snapshot/Stop/Start/Resume.
+/// Start всегда явно выбирает режим: StartNew или StartFromSnapshot.
+/// </summary>
+public sealed class GameHost
+{
+    private GameBuildResult _game;
+
+    public GameHost(GameBuildResult game)
+    {
+        _game = game ?? throw new ArgumentNullException(nameof(game));
+    }
+
+    public GameBuildResult Game => _game;
+
+    public GameSession Session => _game.Session;
+
+    public GameSnapshot? LastSnapshot { get; private set; }
+
+    public void Pause() => Session.Pause();
+
+    public void Resume() => Session.Resume();
+
+    public GameSnapshot Snapshot()
+    {
+        LastSnapshot = Session.Snapshot();
+        return LastSnapshot;
+    }
+
+    public void Stop()
+    {
+        if (!State.IsFinished)
+        {
+            Snapshot();
+            Session.Stop();
+        }
+    }
+
+    /// <summary>Начать новую игру. Фабрика должна вернуть Build(), а не BuildAndStart().</summary>
+    public void StartNew(Func<GameBuildResult> factory)
+    {
+        ArgumentNullException.ThrowIfNull(factory);
+        EnsureStoppedOrNotStarted();
+
+        var next = factory();
+        next.Session.Start();
+        _game = next;
+    }
+
+    /// <summary>
+    /// Восстановить игру из snapshot. Фабрика должна вернуть Build(), а не BuildAndStart().
+    /// </summary>
+    public void StartFromSnapshot(GameSnapshot snapshot, Func<GameBuildResult> factory)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        ArgumentNullException.ThrowIfNull(factory);
+        EnsureStoppedOrNotStarted();
+
+        var next = factory();
+        next.Session.Start();
+        GameMigrator.Cold(snapshot, next);
+        _game = next;
+        LastSnapshot = snapshot;
+    }
+
+    public void StartFromLastSnapshot(Func<GameBuildResult> factory)
+    {
+        if (LastSnapshot is null)
+        {
+            throw new InvalidOperationException("No snapshot has been captured yet.");
+        }
+
+        StartFromSnapshot(LastSnapshot, factory);
+    }
+
+    /// <summary>
+    /// Узкий вид мира, который нужен host-операциям: только статус игры.
+    /// </summary>
+    private IGameState State => Session.World;
+
+    private void EnsureStoppedOrNotStarted()
+    {
+        var state = State;
+        if (state.Status is not (
+                GameStatus.Created or
+                GameStatus.Lobby or
+                GameStatus.Finished or
+                GameStatus.Failed or
+                GameStatus.Stopped))
+        {
+            throw new InvalidOperationException(
+                $"Cannot start a new game while current status is {state.Status}; " +
+                "pause/stop it explicitly first.");
+        }
+    }
+}
