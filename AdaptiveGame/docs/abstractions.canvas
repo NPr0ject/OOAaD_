@@ -1,0 +1,685 @@
+{
+  "nodes": [
+    {
+      "id": "group-dsl",
+      "type": "group",
+      "label": "1. Входной слой: DSL",
+      "x": 0,
+      "y": 0,
+      "width": 560,
+      "height": 420,
+      "color": "1"
+    },
+    {
+      "id": "dsl",
+      "type": "text",
+      "text": "**DSL-файл**\n`*.game`\nкоманды, объекты,\nкоманды, проверки, capability",
+      "x": 40,
+      "y": 60,
+      "width": 220,
+      "height": 100,
+      "color": "1"
+    },
+    {
+      "id": "lexer",
+      "type": "text",
+      "text": "**Lexer**\nтокены\nстроки/позиции",
+      "x": 300,
+      "y": 40,
+      "width": 210,
+      "height": 90,
+      "color": "1"
+    },
+    {
+      "id": "parser",
+      "type": "text",
+      "text": "**Parser**\nAST",
+      "x": 300,
+      "y": 160,
+      "width": 210,
+      "height": 70,
+      "color": "1"
+    },
+    {
+      "id": "validator",
+      "type": "text",
+      "text": "**Validator**\nтипы, ссылки,\nошибки с номером строки",
+      "x": 300,
+      "y": 260,
+      "width": 210,
+      "height": 100,
+      "color": "1"
+    },
+    {
+      "id": "compiler",
+      "type": "text",
+      "text": "**Compiler**\nAST → GameDefinition\nрегистрации в scope",
+      "x": 40,
+      "y": 270,
+      "width": 220,
+      "height": 100,
+      "color": "1"
+    },
+    {
+      "id": "group-def",
+      "type": "group",
+      "label": "2. Определение игры",
+      "x": 620,
+      "y": 0,
+      "width": 620,
+      "height": 420,
+      "color": "2"
+    },
+    {
+      "id": "definition",
+      "type": "text",
+      "text": "**GameDefinition**\nId + Hash\nteams, objects, commands,\ncapabilities, rules",
+      "x": 660,
+      "y": 60,
+      "width": 240,
+      "height": 120,
+      "color": "2"
+    },
+    {
+      "id": "capability",
+      "type": "text",
+      "text": "**CapabilityDefinition**\n`\"Movement\"` → команда\n`\"Shoot\"` → команда",
+      "x": 950,
+      "y": 40,
+      "width": 250,
+      "height": 95,
+      "color": "2"
+    },
+    {
+      "id": "commanddef",
+      "type": "text",
+      "text": "**CommandDefinition**\nпараметры, тело,\ncheck/if/assignment",
+      "x": 950,
+      "y": 165,
+      "width": 250,
+      "height": 95,
+      "color": "2"
+    },
+    {
+      "id": "ruledef",
+      "type": "text",
+      "text": "**RuleDefinition**\ncheck, win/lose,\nграницы зоны",
+      "x": 950,
+      "y": 290,
+      "width": 250,
+      "height": 95,
+      "color": "2"
+    },
+    {
+      "id": "group-runtime",
+      "type": "group",
+      "label": "3. Исполнение",
+      "x": 1300,
+      "y": 0,
+      "width": 720,
+      "height": 620,
+      "color": "3"
+    },
+    {
+      "id": "session",
+      "type": "text",
+      "text": "**GameSession**\nId, Definition,\nScope, State",
+      "x": 1340,
+      "y": 50,
+      "width": 240,
+      "height": 100,
+      "color": "3"
+    },
+    {
+      "id": "tick",
+      "type": "text",
+      "text": "**TickLoop**\nдетерминированный\nпорядок",
+      "x": 1640,
+      "y": 50,
+      "width": 220,
+      "height": 100,
+      "color": "3"
+    },
+    {
+      "id": "queue",
+      "type": "text",
+      "text": "**CommandQueue**\nCommandEnvelope\nSequence + IdempotencyKey\nMaxQueueSize",
+      "x": 1340,
+      "y": 200,
+      "width": 260,
+      "height": 120,
+      "color": "3"
+    },
+    {
+      "id": "rules",
+      "type": "text",
+      "text": "**RuleEngine**\nchecks, win/lose,\nboundary rules",
+      "x": 1650,
+      "y": 200,
+      "width": 230,
+      "height": 110,
+      "color": "3"
+    },
+    {
+      "id": "state",
+      "type": "text",
+      "text": "**GameState**\nobjects, tick, rng,\nsequence",
+      "x": 1340,
+      "y": 370,
+      "width": 230,
+      "height": 100,
+      "color": "3"
+    },
+    {
+      "id": "command",
+      "type": "text",
+      "text": "**ICommand**\n`void Execute()`",
+      "x": 1640,
+      "y": 370,
+      "width": 230,
+      "height": 90,
+      "color": "3"
+    },
+    {
+      "id": "group-ioc",
+      "type": "group",
+      "label": "4. IoC и Scope",
+      "x": 0,
+      "y": 500,
+      "width": 720,
+      "height": 700,
+      "color": "4"
+    },
+    {
+      "id": "ioc",
+      "type": "text",
+      "text": "**IoC преподавателя**\n`Register(key, factory)`\n`Resolve<T>(key, args)`",
+      "x": 40,
+      "y": 560,
+      "width": 280,
+      "height": 100,
+      "color": "4"
+    },
+    {
+      "id": "root",
+      "type": "text",
+      "text": "**Root Scope**\nthread-safe\nобщие команды/стратегии",
+      "x": 390,
+      "y": 550,
+      "width": 270,
+      "height": 120,
+      "color": "4"
+    },
+    {
+      "id": "gamescope",
+      "type": "text",
+      "text": "**Game Scope**\nper session\nне thread-safe\nобъекты и правила",
+      "x": 390,
+      "y": 730,
+      "width": 270,
+      "height": 120,
+      "color": "4"
+    },
+    {
+      "id": "threadlocal",
+      "type": "text",
+      "text": "**ThreadLocal&lt;IScope&gt;**\nу каждого потока\nсвой текущий scope",
+      "x": 40,
+      "y": 760,
+      "width": 280,
+      "height": 110,
+      "color": "4"
+    },
+    {
+      "id": "matryoshka",
+      "type": "text",
+      "text": "**InSeparateScopeCommand**\nold = Current\nCurrentSet(new)\ntry Execute()\nfinally CurrentSet(old)",
+      "x": 40,
+      "y": 940,
+      "width": 620,
+      "height": 140,
+      "color": "4"
+    },
+    {
+      "id": "group-adapters",
+      "type": "group",
+      "label": "5. Адаптеры и стратегии",
+      "x": 780,
+      "y": 500,
+      "width": 720,
+      "height": 700,
+      "color": "5"
+    },
+    {
+      "id": "adapterfactory",
+      "type": "text",
+      "text": "**IAdapterFactory**\n`Create<T>(IGameItem)`",
+      "x": 820,
+      "y": 550,
+      "width": 280,
+      "height": 90,
+      "color": "5"
+    },
+    {
+      "id": "proxy",
+      "type": "text",
+      "text": "**Dynamic Proxy**\nDispatchProxy /\nReflection.Emit",
+      "x": 1160,
+      "y": 540,
+      "width": 270,
+      "height": 100,
+      "color": "5"
+    },
+    {
+      "id": "accessor",
+      "type": "text",
+      "text": "**IGameItemPropertyAccessor**\nRead / Write",
+      "x": 820,
+      "y": 700,
+      "width": 280,
+      "height": 90,
+      "color": "5"
+    },
+    {
+      "id": "key",
+      "type": "text",
+      "text": "**PropertyKey**\n`FullName.Property`\nконтракт, не proxy-класс",
+      "x": 1160,
+      "y": 690,
+      "width": 270,
+      "height": 110,
+      "color": "5"
+    },
+    {
+      "id": "auto",
+      "type": "text",
+      "text": "**AutoStrategy**\nreflection + cache\nGetValue / SetValue",
+      "x": 820,
+      "y": 850,
+      "width": 280,
+      "height": 100,
+      "color": "5"
+    },
+    {
+      "id": "policy",
+      "type": "text",
+      "text": "**Policy Library**\nglobal attributes\nзаменяемая библиотека",
+      "x": 1160,
+      "y": 850,
+      "width": 270,
+      "height": 110,
+      "color": "5"
+    },
+    {
+      "id": "gameitem",
+      "type": "text",
+      "text": "**IGameItem**\nId, Type, Properties\nнаследование классов",
+      "x": 820,
+      "y": 1010,
+      "width": 610,
+      "height": 100,
+      "color": "5"
+    },
+    {
+      "id": "group-serial",
+      "type": "group",
+      "label": "6. Сериализация и миграция",
+      "x": 1560,
+      "y": 700,
+      "width": 780,
+      "height": 620,
+      "color": "6"
+    },
+    {
+      "id": "snapshot",
+      "type": "text",
+      "text": "**Snapshot**\nformatVersion,\nGameDefinitionHash,\ntick, sequence,\nrng, scopes, objects,\nqueue",
+      "x": 1600,
+      "y": 760,
+      "width": 300,
+      "height": 160,
+      "color": "6"
+    },
+    {
+      "id": "delta",
+      "type": "text",
+      "text": "**Delta**\nsequence,\nchanges",
+      "x": 1960,
+      "y": 760,
+      "width": 260,
+      "height": 100,
+      "color": "6"
+    },
+    {
+      "id": "migration",
+      "type": "text",
+      "text": "**Migration**\ncold: stop → snapshot → restore\nhot: snapshot + delta + cutover",
+      "x": 1600,
+      "y": 980,
+      "width": 620,
+      "height": 120,
+      "color": "6"
+    },
+    {
+      "id": "serverA",
+      "type": "text",
+      "text": "**Server A**\nleader\nfreeze + ack",
+      "x": 1600,
+      "y": 1150,
+      "width": 260,
+      "height": 100,
+      "color": "6"
+    },
+    {
+      "id": "serverB",
+      "type": "text",
+      "text": "**Server B**\nreplica\nrestore + cutover",
+      "x": 1960,
+      "y": 1150,
+      "width": 260,
+      "height": 100,
+      "color": "6"
+    },
+    {
+      "id": "group-demo",
+      "type": "group",
+      "label": "7. Проверка и демо",
+      "x": 0,
+      "y": 1260,
+      "width": 1500,
+      "height": 300,
+      "color": "2"
+    },
+    {
+      "id": "tests",
+      "type": "text",
+      "text": "**Acceptance Tests**\nAC-01…AC-11\nscopes, adapters, DSL,\nserialization, migration",
+      "x": 40,
+      "y": 1320,
+      "width": 330,
+      "height": 130,
+      "color": "2"
+    },
+    {
+      "id": "cli",
+      "type": "text",
+      "text": "**CLI Demo**\n`game run --file ship.game`\n`game run --file tank.game`\n`game run --file chess.game`",
+      "x": 430,
+      "y": 1320,
+      "width": 360,
+      "height": 130,
+      "color": "2"
+    },
+    {
+      "id": "agents",
+      "type": "text",
+      "text": "**AI-агенты разработки**\narchitect, ioc-scout,\nadapter-smith, dsl-compiler,\nruntime-engineer, migration-engineer,\ntest-oracle, legacy-analyst\n\n[[ai-agents]]",
+      "x": 850,
+      "y": 1320,
+      "width": 300,
+      "height": 130,
+      "color": "2"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e-dsl-lexer",
+      "fromNode": "dsl",
+      "fromSide": "right",
+      "toNode": "lexer",
+      "toSide": "left",
+      "label": "читать"
+    },
+    {
+      "id": "e-lexer-parser",
+      "fromNode": "lexer",
+      "fromSide": "bottom",
+      "toNode": "parser",
+      "toSide": "top"
+    },
+    {
+      "id": "e-parser-validator",
+      "fromNode": "parser",
+      "fromSide": "bottom",
+      "toNode": "validator",
+      "toSide": "top"
+    },
+    {
+      "id": "e-validator-compiler",
+      "fromNode": "validator",
+      "fromSide": "left",
+      "toNode": "compiler",
+      "toSide": "right"
+    },
+    {
+      "id": "e-compiler-definition",
+      "fromNode": "compiler",
+      "fromSide": "right",
+      "toNode": "definition",
+      "toSide": "left",
+      "label": "создать"
+    },
+    {
+      "id": "e-def-capability",
+      "fromNode": "definition",
+      "fromSide": "right",
+      "toNode": "capability",
+      "toSide": "left"
+    },
+    {
+      "id": "e-def-command",
+      "fromNode": "definition",
+      "fromSide": "right",
+      "toNode": "commanddef",
+      "toSide": "left"
+    },
+    {
+      "id": "e-def-rule",
+      "fromNode": "definition",
+      "fromSide": "right",
+      "toNode": "ruledef",
+      "toSide": "left"
+    },
+    {
+      "id": "e-def-session",
+      "fromNode": "definition",
+      "fromSide": "right",
+      "toNode": "session",
+      "toSide": "left",
+      "label": "загрузить"
+    },
+    {
+      "id": "e-session-tick",
+      "fromNode": "session",
+      "fromSide": "right",
+      "toNode": "tick",
+      "toSide": "left"
+    },
+    {
+      "id": "e-tick-queue",
+      "fromNode": "tick",
+      "fromSide": "bottom",
+      "toNode": "queue",
+      "toSide": "top"
+    },
+    {
+      "id": "e-tick-rules",
+      "fromNode": "tick",
+      "fromSide": "bottom",
+      "toNode": "rules",
+      "toSide": "top"
+    },
+    {
+      "id": "e-queue-command",
+      "fromNode": "queue",
+      "fromSide": "bottom",
+      "toNode": "command",
+      "toSide": "top"
+    },
+    {
+      "id": "e-rules-state",
+      "fromNode": "rules",
+      "fromSide": "bottom",
+      "toNode": "state",
+      "toSide": "right"
+    },
+    {
+      "id": "e-command-ioc",
+      "fromNode": "command",
+      "fromSide": "left",
+      "toNode": "ioc",
+      "toSide": "right",
+      "label": "Resolve"
+    },
+    {
+      "id": "e-command-adapter",
+      "fromNode": "command",
+      "fromSide": "right",
+      "toNode": "adapterfactory",
+      "toSide": "right",
+      "label": "адаптеры"
+    },
+    {
+      "id": "e-ioc-root",
+      "fromNode": "ioc",
+      "fromSide": "bottom",
+      "toNode": "root",
+      "toSide": "left"
+    },
+    {
+      "id": "e-ioc-game",
+      "fromNode": "ioc",
+      "fromSide": "bottom",
+      "toNode": "gamescope",
+      "toSide": "left"
+    },
+    {
+      "id": "e-root-thread",
+      "fromNode": "root",
+      "fromSide": "bottom",
+      "toNode": "threadlocal",
+      "toSide": "top"
+    },
+    {
+      "id": "e-game-thread",
+      "fromNode": "gamescope",
+      "fromSide": "bottom",
+      "toNode": "threadlocal",
+      "toSide": "top"
+    },
+    {
+      "id": "e-game-matryoshka",
+      "fromNode": "gamescope",
+      "fromSide": "bottom",
+      "toNode": "matryoshka",
+      "toSide": "top"
+    },
+    {
+      "id": "e-adapter-proxy",
+      "fromNode": "adapterfactory",
+      "fromSide": "right",
+      "toNode": "proxy",
+      "toSide": "left"
+    },
+    {
+      "id": "e-proxy-accessor",
+      "fromNode": "proxy",
+      "fromSide": "bottom",
+      "toNode": "accessor",
+      "toSide": "top"
+    },
+    {
+      "id": "e-accessor-key",
+      "fromNode": "accessor",
+      "fromSide": "right",
+      "toNode": "key",
+      "toSide": "left"
+    },
+    {
+      "id": "e-accessor-auto",
+      "fromNode": "accessor",
+      "fromSide": "bottom",
+      "toNode": "auto",
+      "toSide": "top"
+    },
+    {
+      "id": "e-accessor-policy",
+      "fromNode": "accessor",
+      "fromSide": "right",
+      "toNode": "policy",
+      "toSide": "left"
+    },
+    {
+      "id": "e-auto-gameitem",
+      "fromNode": "auto",
+      "fromSide": "bottom",
+      "toNode": "gameitem",
+      "toSide": "top"
+    },
+    {
+      "id": "e-state-snapshot",
+      "fromNode": "state",
+      "fromSide": "right",
+      "toNode": "snapshot",
+      "toSide": "left"
+    },
+    {
+      "id": "e-queue-snapshot",
+      "fromNode": "queue",
+      "fromSide": "right",
+      "toNode": "snapshot",
+      "toSide": "left"
+    },
+    {
+      "id": "e-snapshot-migration",
+      "fromNode": "snapshot",
+      "fromSide": "bottom",
+      "toNode": "migration",
+      "toSide": "top"
+    },
+    {
+      "id": "e-delta-migration",
+      "fromNode": "delta",
+      "fromSide": "bottom",
+      "toNode": "migration",
+      "toSide": "top"
+    },
+    {
+      "id": "e-migration-a",
+      "fromNode": "migration",
+      "fromSide": "bottom",
+      "toNode": "serverA",
+      "toSide": "top"
+    },
+    {
+      "id": "e-migration-b",
+      "fromNode": "migration",
+      "fromSide": "bottom",
+      "toNode": "serverB",
+      "toSide": "top"
+    },
+    {
+      "id": "e-a-b",
+      "fromNode": "serverA",
+      "fromSide": "right",
+      "toNode": "serverB",
+      "toSide": "left",
+      "label": "snapshot + delta"
+    },
+    {
+      "id": "e-session-tests",
+      "fromNode": "session",
+      "fromSide": "bottom",
+      "toNode": "tests",
+      "toSide": "top"
+    },
+    {
+      "id": "e-cli-session",
+      "fromNode": "cli",
+      "fromSide": "top",
+      "toNode": "session",
+      "toSide": "left",
+      "label": "запуск"
+    }
+  ]
+}
