@@ -1,0 +1,52 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" Version="6.0.0" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.8.0" />
+    <PackageReference Include="xunit" Version="2.5.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.5.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\GameEngine.Abstractions\GameEngine.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src\GameEngine.IoC\GameEngine.IoC.csproj" />
+    <ProjectReference Include="..\..\src\GameEngine.Adapters\GameEngine.Adapters.csproj" />
+    <ProjectReference Include="..\..\src\GameEngine.Commands\GameEngine.Commands.csproj" />
+    <ProjectReference Include="..\..\src\GameEngine.Policies.SpaceArena\GameEngine.Policies.SpaceArena.csproj" />
+    <ProjectReference Include="..\..\src\GameEngine.Runtime\GameEngine.Runtime.csproj" />
+    <ProjectReference Include="..\..\src\GameEngine.Hosting\GameEngine.Hosting.csproj" />
+    <ProjectReference Include="..\..\src\GameEngine.Dsl\GameEngine.Dsl.csproj" />
+    <ProjectReference Include="..\..\src\GameEngine.Serialization\GameEngine.Serialization.csproj" />
+    <ProjectReference Include="..\..\src\GameEngine.Http\GameEngine.Http.csproj" />
+  </ItemGroup>
+
+  <!--
+    Контейнер преподавателя нужен тестам IoC напрямую: сценарий совместимости
+    (находка №6) ставит текущий scope через App.Ioc.Resolve, минуя GameScopes,
+    то есть тест обязан вызывать тот же API, что и внешний код.
+  -->
+  <ItemGroup>
+    <Reference Include="core">
+      <HintPath>..\..\lib\core.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="scopes">
+      <HintPath>..\..\lib\scopes.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+
+</Project>
