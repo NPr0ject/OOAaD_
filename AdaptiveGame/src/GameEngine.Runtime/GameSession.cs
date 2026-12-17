@@ -16,6 +16,7 @@ public sealed class GameSession
     private readonly CommandQueue _queue;
     private readonly GameMetricsRegistry? _metricsRegistry;
     private readonly RuleEngine _ruleEngine;
+    private readonly IExceptionHandler? _exceptionHandler;
     private bool _initialized;
     private bool _softStopRequested;
 
@@ -29,7 +30,8 @@ public sealed class GameSession
         int maxQueueSize = 1024,
         GameMetricsRegistry? metricsRegistry = null,
         IEnumerable<IGameRule>? rules = null,
-        bool transactionalRules = false)
+        bool transactionalRules = false,
+        IExceptionHandler? exceptionHandler = null)
     {
         Definition = definition ?? throw new ArgumentNullException(nameof(definition));
         World = world ?? throw new ArgumentNullException(nameof(world));
@@ -41,6 +43,7 @@ public sealed class GameSession
         _queue = new CommandQueue(maxQueueSize);
         _metricsRegistry = metricsRegistry;
         _ruleEngine = new RuleEngine(rules);
+        _exceptionHandler = exceptionHandler;
         IsTransactionalRules = transactionalRules;
         Metrics = new GameMetrics(
             definition.Id,
@@ -233,104 +236,131 @@ public sealed class GameSession
 
         Metrics.SetQueueCount(_queue.Count);
 
-        try
+        // Обработчик исключений (конспект: ExceptionHandler): стратегия решает,
+        // повторять команду, записать в журнал или пробросить наверх.
+        var attempt = 1;
+        while (true)
         {
-            using (GameScopes.Enter(Scope))
+            try
             {
-                // Аргументы связываются по объявленным именам параметров команды,
-                // а не по порядку ключей словаря: порядок ключей JSON не значим.
-                // Если capability не объявила имена, поведение прежнее.
-                var capability = Definition.Capabilities.FirstOrDefault(candidate =>
-                    string.Equals(candidate.Key, envelope.CommandKey, StringComparison.Ordinal));
-                var resolved = Scope.Resolve(
-                    envelope.CommandKey,
-                    envelope.ToArguments(capability?.ParameterNames));
-                var command = resolved as ICommand
-                    ?? throw new InvalidOperationException(
-                        $"Dependency '{envelope.CommandKey}' did not resolve to {nameof(ICommand)}.");
-
-                if (IsTransactionalRules)
+                using (GameScopes.Enter(Scope))
                 {
-                    try
+                    // Аргументы связываются по объявленным именам параметров команды,
+                    // а не по порядку ключей словаря: порядок ключей JSON не значим.
+                    // Если capability не объявила имена, поведение прежнее.
+                    var capability = Definition.Capabilities.FirstOrDefault(candidate =>
+                        string.Equals(candidate.Key, envelope.CommandKey, StringComparison.Ordinal));
+                    var resolved = Scope.Resolve(
+                        envelope.CommandKey,
+                        envelope.ToArguments(capability?.ParameterNames));
+                    var command = resolved as ICommand
+                        ?? throw new InvalidOperationException(
+                            $"Dependency '{envelope.CommandKey}' did not resolve to {nameof(ICommand)}.");
+
+                    if (IsTransactionalRules)
                     {
-                        new WorldTransactionCommand(
-                            World,
-                            command,
-                            _queue,
-                            new GameRuleContext(World, Scope, Adapters, Events, envelope),
-                            _ruleEngine.Rules).Execute();
+                        try
+                        {
+                            new WorldTransactionCommand(
+                                World,
+                                command,
+                                _queue,
+                                new GameRuleContext(World, Scope, Adapters, Events, envelope),
+                                _ruleEngine.Rules).Execute();
+                        }
+                        catch (GameRuleException exception)
+                        {
+                            return ReportRuleFailure(envelope, exception);
+                        }
                     }
-                    catch (GameRuleException exception)
+                    else
                     {
-                        return ReportRuleFailure(envelope, exception);
+                        command.Execute();
                     }
                 }
-                else
-                {
-                    command.Execute();
-                }
+
+                break;
             }
-
-            World.Sequence = envelope.Sequence;
-
-            if (!IsTransactionalRules)
+            catch (CommandRejectedException exception)
             {
-                try
-                {
-                    _ruleEngine.Apply(new GameRuleContext(
-                        World,
-                        Scope,
-                        Adapters,
-                        Events,
-                        envelope));
-                }
-                catch (GameRuleException exception)
-                {
-                    return ReportRuleFailure(envelope, exception);
-                }
+                // Отказ действия — нормальный контракт, а не сбой: через
+                // ExceptionHandler не проходит. Обработка прежняя: метрика
+                // Rejected, публикуется ActionRejected.
+                Metrics.OnCommandRejected();
+                Metrics.SetStatus(World.Status);
+                new RejectActionCommand(Events, envelope.CommandKey, exception.Message).Execute();
+                return new TickResult(CommandExecuted: true, envelope, exception);
             }
-
-            // Учёт команды: исполненной она считается только теперь — когда
-            // доведена до конца вместе с правилами. Ошибка правила уходит в
-            // ReportRuleFailure и увеличивает только CommandsFailed, поэтому одна
-            // команда никогда не попадает одновременно в CommandsExecuted и
-            // CommandsFailed (находка №10 из docs/reviewer-report.md §4.10).
-            Metrics.OnCommandExecuted();
-
-            new TickCommand(World, Events).Execute();
-            Metrics.OnTick();
-            Metrics.SetStatus(World.Status);
-
-            // Soft stop завершается, как только очередь опустела: команда
-            // выполнена, новых команд больше не требуется.
-            if (_softStopRequested && _queue.Count == 0)
+            catch (Exception exception)
             {
-                CompleteSoftStop();
-            }
+                var decision = _exceptionHandler?.Decide(
+                    new FailedCommandView(envelope.CommandKey), exception, attempt)
+                    ?? ExceptionHandlingAction.Escalate;
 
-            return new TickResult(CommandExecuted: true, envelope);
-        }
-        catch (CommandRejectedException exception)
-        {
-            Metrics.OnCommandRejected();
-            Metrics.SetStatus(World.Status);
-            new RejectActionCommand(Events, envelope.CommandKey, exception.Message).Execute();
-            return new TickResult(CommandExecuted: true, envelope, exception);
-        }
-        catch (Exception exception)
-        {
-            Metrics.OnCommandFailed();
-            Metrics.SetStatus(World.Status);
-            Events.Publish(new GameEvent(
-                "CommandFailed",
-                $"Command '{envelope.CommandKey}' failed: {exception.Message}",
-                new Dictionary<string, object?>
+                if (decision == ExceptionHandlingAction.Retry)
                 {
-                    ["command"] = envelope.CommandKey,
-                    ["sequence"] = envelope.Sequence
-                }));
-            return new TickResult(CommandExecuted: true, envelope, exception);
+                    attempt++;
+                    continue;
+                }
+
+                if (decision == ExceptionHandlingAction.LogAndDrop)
+                {
+                    Metrics.OnCommandFailed();
+                    Metrics.SetStatus(World.Status);
+                    Events.Publish(new GameEvent(
+                        "CommandFailed",
+                        $"Command '{envelope.CommandKey}' failed: {exception.Message}",
+                        new Dictionary<string, object?>
+                        {
+                            ["command"] = envelope.CommandKey,
+                            ["sequence"] = envelope.Sequence
+                        }));
+                    return new TickResult(CommandExecuted: true, envelope, exception);
+                }
+
+                throw;
+            }
         }
+
+        // Отказ действия уже обработан в цикле: здесь только успешный путь.
+        World.Sequence = envelope.Sequence;
+
+        if (!IsTransactionalRules)
+        {
+            try
+            {
+                _ruleEngine.Apply(new GameRuleContext(
+                    World,
+                    Scope,
+                    Adapters,
+                    Events,
+                    envelope));
+            }
+            catch (GameRuleException exception)
+            {
+                return ReportRuleFailure(envelope, exception);
+            }
+        }
+
+        // Учёт команды: исполненной она считается только теперь — когда
+        // доведена до конца вместе с правилами. Ошибка правила уходит в
+        // ReportRuleFailure и увеличивает только CommandsFailed, поэтому одна
+        // команда никогда не попадает одновременно в CommandsExecuted и
+        // CommandsFailed (находка №10 из docs/reviewer-report.md §4.10).
+        Metrics.OnCommandExecuted();
+
+        new TickCommand(World, Events).Execute();
+        Metrics.OnTick();
+        Metrics.SetStatus(World.Status);
+
+        // Soft stop завершается, как только очередь опустела: команда
+        // выполнена, новых команд больше не требуется.
+        if (_softStopRequested && _queue.Count == 0)
+        {
+            CompleteSoftStop();
+        }
+
+        return new TickResult(CommandExecuted: true, envelope);
     }
 
     public int Run(int maxTicks = int.MaxValue)

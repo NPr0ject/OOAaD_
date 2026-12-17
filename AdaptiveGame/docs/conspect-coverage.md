@@ -81,6 +81,8 @@
 | Scope — набор зависимостей; объекты в словаре scope | `Scope` (словарь регистраций) + `Game.Objects`; у игры свой scope и очередь |
 | Коллизии: команда, смещающая игровой тик | `TickCommand` ставится после каждой команды (`GameSession.Tick`) |
 | Универсальная команда проверки прав (в макрокоманды) | `GameEngine.Policies.SpaceArena.CheckAccessCommand` + `IUserAccessValidator` |
+| ExceptionHandler (последняя страница конспекта) | `IExceptionHandler`/`FailedCommandView` в Abstractions + `ExceptionHandler` в Commands: стратегия по типу исключения (`RetryStrategy`/`LogAndDropStrategy`/`EscalateStrategy`), выбор наиболее конкретного типа по иерархии наследования, cap повторов; подключается `GameBuilder.WithExceptionHandler`, применяется в `GameSession.Tick` (reject проходит мимо обработчика) |
+| «Изменение velocity?» (последняя страница конспекта) | `StartMovementCommand`/`ChangeVelocityCommand`/`EndMovementCommand` + контракт `IVelocityControlledObject`: движение как жизненный цикл скорости, композиция в macro |
 | Создать объект: пустой → Init → положение → до запуска | `CreateObjectCommand`/`SpawnObjectCommand` в `InitializeGameCommand` до `StartGameCommand` |
 | Partial Class | Не используется: регистрация стратегии — assembly-атрибут, а не расширение класса |
 | Thread-Safe Queue, head/tail, 0 < count < n | `CommandQueue` (lock + Queue) с ограничением `MaxSize` и отказом при переполнении |

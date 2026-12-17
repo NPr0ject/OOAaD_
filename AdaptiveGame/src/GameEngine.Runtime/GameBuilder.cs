@@ -27,6 +27,7 @@ public sealed class GameBuilder
     private readonly List<IGameRule> _rules = new();
     private string? _behaviorFingerprint;
     private bool _transactionalRules;
+    private IExceptionHandler? _exceptionHandler;
 
     public GameBuilder(
         string gameId,
@@ -155,6 +156,17 @@ public sealed class GameBuilder
     }
 
     /// <summary>
+    /// Подключает обработчик исключений (конспект: ExceptionHandler): при сбое
+    /// команды стратегия решает — повторить, записать в журнал или пробросить.
+    /// По умолчанию поведение прежнее — сбой фиксируется и команда пропускается.
+    /// </summary>
+    public GameBuilder WithExceptionHandler(IExceptionHandler handler)
+    {
+        _exceptionHandler = handler ?? throw new ArgumentNullException(nameof(handler));
+        return this;
+    }
+
+    /// <summary>
     /// Отпечаток поведения мира (реализации команд и правил). Его задаёт
     /// hosting-интеграция, например перенос из скомпилированного DSL.
     /// </summary>
@@ -240,7 +252,8 @@ public sealed class GameBuilder
             _maxQueueSize,
             _metricsRegistry,
             _rules,
-            _transactionalRules);
+            _transactionalRules,
+            _exceptionHandler);
 
         return new GameBuildResult(definition, world, scope, session, initializationCommand);
     }
