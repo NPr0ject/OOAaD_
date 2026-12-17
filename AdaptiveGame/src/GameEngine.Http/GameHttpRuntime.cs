@@ -22,7 +22,8 @@ public sealed record GameHttpState(
     long Sequence,
     MatchmakingStatus MatchmakingStatus,
     string? WinnerTeam,
-    IReadOnlyList<GameHttpObject> Objects);
+    IReadOnlyList<GameHttpObject> Objects,
+    int QueueCount = 0);
 
 public sealed record CommandRequest(
     string Key,
@@ -127,7 +128,8 @@ public sealed class GameHttpRuntime
                     item.Type,
                     world.IsDestroyed(item.Id),
                     item.Properties))
-                .ToArray());
+                .ToArray(),
+            _host.Session.Queue.Count);
     }
 
     public static IReadOnlyDictionary<string, object?> FromArguments(

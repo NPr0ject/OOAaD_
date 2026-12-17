@@ -92,12 +92,15 @@ internal static class DashboardPage
             $('status').textContent = state.status;
             $('tick').textContent = state.tick;
             $('seq').textContent = state.sequence;
+            $('queue').textContent = state.queueCount != null ? state.queueCount : 0;
             $('objects').textContent = (state.objects || []).length;
             const idx = STATUS_CHAIN.indexOf(state.status);
             document.querySelectorAll('.chip[data-step]').forEach(c =>
               c.classList.toggle('on', STATUS_CHAIN.indexOf(c.dataset.step) <= idx));
             const rules = await (await fetch('/api/rules')).json();
-            $('rules').textContent = (rules || []).length ? rules.join(', ') : '— нет правил —';
+            $('rules').textContent = (rules || []).length;
+            $('rulesCount').textContent = (rules || []).length;
+            $('rulesList').textContent = (rules || []).length ? rules.join(', ') : '— нет правил —';
             renderScopes(await (await fetch('/api/scopes')).json());
             const rows = (state.objects || []).map(o =>
               '<tr><td><code>' + o.id + '</code></td><td>' + o.type + '</td><td>' +
@@ -159,8 +162,9 @@ internal static class DashboardPage
                       <div class="metrics" style="margin-top:14px">
                         <div class="metric"><b id="tick">0</b><span>tick</span></div>
                         <div class="metric"><b id="seq">0</b><span>sequence</span></div>
+                        <div class="metric"><b id="queue">0</b><span>queue</span></div>
                         <div class="metric"><b id="objects">0</b><span>objects</span></div>
-                        <div class="metric"><b id="rulesCount">?</b><span>rules</span></div>
+                        <div class="metric"><b id="rulesCount">0</b><span>rules</span></div>
                       </div>
                       <div class="row" style="margin-top:14px">
                         <button class="primary" id="tickBtn">▶ Tick</button>
@@ -180,7 +184,7 @@ internal static class DashboardPage
                       <h2>Конструктор правил</h2>
                       <textarea id="ruleSpec" spellcheck="false">{"name":"FuelMustStayPositive","mode":"assert","conditions":[{"left":{"kind":"property","reference":"Fuel"},"comparison":">=","right":{"kind":"const","number":0}}]}</textarea>
                       <div class="row" style="margin-top:8px"><button class="primary" id="addRule">+ Добавить правило</button></div>
-                      <div class="log" id="rulesList"><span id="rules">—</span></div>
+                      <div class="log" id="rulesList">— нет правил —</div>
                     </div>
                   </section>
                   <section class="two">
