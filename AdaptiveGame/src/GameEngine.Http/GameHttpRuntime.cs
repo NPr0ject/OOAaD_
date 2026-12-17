@@ -65,6 +65,9 @@ public sealed class GameHttpRuntime
 
     public void Stop() => _host.Stop();
 
+    /// <summary>Мягкий stop: очередь дорабатывает, затем игра уходит в Stopped.</summary>
+    public void SoftStop() => _host.SoftStop();
+
     public EnqueueResult Enqueue(CommandRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);

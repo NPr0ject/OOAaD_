@@ -11,9 +11,9 @@ public interface ITestMoving
 
 public interface ITestRotating
 {
-    double Angle { get; set; }
+    Angle Angle { get; set; }
 
-    double AngularVelocity { get; }
+    Angle AngularVelocity { get; }
 }
 
 public interface ITestFueled

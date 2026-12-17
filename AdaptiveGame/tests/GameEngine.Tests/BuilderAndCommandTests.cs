@@ -21,8 +21,8 @@ public sealed class BuilderAndCommandTests
             .WithObjectType("ship", type => type
                 .Property("Position", Vector2.Zero)
                 .Property("Velocity", new Vector2(2, 0))
-                .Property("Angle", 0d)
-                .Property("AngularVelocity", Math.PI / 2)
+                .Property("Angle", new Angle(0, 1))
+                .Property("AngularVelocity", new Angle(1, 4))
                 .Property("Fuel", 10)
                 .Property("MaxFuel", 10)
                 .Property("Ammo", 2)
@@ -258,7 +258,7 @@ public sealed class BuilderAndCommandTests
         new TurnCommand(result.Session.Adapters, ship, events).Execute();
 
         Assert.Equal(10, ship.Properties["Fuel"]);
-        Assert.Equal(Math.PI / 2, (double)ship.Properties["Angle"]!, 6);
+        Assert.Equal(new Angle(1, 4), (Angle)ship.Properties["Angle"]!);
     }
 
     [Fact]

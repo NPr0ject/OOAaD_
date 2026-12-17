@@ -82,6 +82,12 @@ app.MapPost("/api/stop", (GameHttpRuntime game) =>
     return Results.Ok(game.State());
 });
 
+app.MapPost("/api/soft-stop", (GameHttpRuntime game) =>
+{
+    game.SoftStop();
+    return Results.Ok(game.State());
+});
+
 app.Run();
 return 0;
 

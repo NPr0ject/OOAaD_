@@ -3,6 +3,7 @@
   <ItemGroup>
     <ProjectReference Include="..\GameEngine.Abstractions\GameEngine.Abstractions.csproj" />
     <ProjectReference Include="..\GameEngine.Commands\GameEngine.Commands.csproj" />
+    <ProjectReference Include="..\GameEngine.Adapters\GameEngine.Adapters.csproj" />
   </ItemGroup>
 
   <PropertyGroup>

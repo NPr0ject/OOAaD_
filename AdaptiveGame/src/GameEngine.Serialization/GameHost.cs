@@ -35,6 +35,16 @@ public sealed class GameHost
 
     public void Resume() => Session.Resume();
 
+    /// <summary>Мягкий stop: очередь дорабатывает, затем игра уходит в Stopped.</summary>
+    public void SoftStop()
+    {
+        Session.RequestSoftStop();
+        while (Session.World.Status == GameStatus.Running)
+        {
+            Session.Tick();
+        }
+    }
+
     public GameSnapshot Snapshot()
     {
         LastSnapshot = Session.Snapshot();

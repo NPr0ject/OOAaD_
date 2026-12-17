@@ -17,11 +17,12 @@ public interface IMovingObject
     Vector2 Velocity { get; }
 }
 
+/// <summary>Объект, который умеет поворачиваться; угол — точная дробь k/n.</summary>
 public interface IRotatingObject
 {
-    double Angle { get; set; }
+    Angle Angle { get; set; }
 
-    double AngularVelocity { get; }
+    Angle AngularVelocity { get; }
 }
 
 public interface IFueledObject

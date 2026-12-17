@@ -179,7 +179,7 @@ public sealed class RotateCommand : ICommand
     public void Execute()
     {
         var rotating = _adapters.Create<IRotatingObject>(_item);
-        rotating.Angle += rotating.AngularVelocity;
+        rotating.Angle = rotating.Angle + rotating.AngularVelocity;
         _events.Publish(new GameEvent(
             "ObjectRotated",
             $"Object '{_item.Id}' rotated to {rotating.Angle}.",
@@ -205,7 +205,7 @@ public sealed class CheckAngularVelocityCommand : ICommand
     public void Execute()
     {
         var rotating = _adapters.Create<IRotatingObject>(_item);
-        if (Math.Abs(rotating.AngularVelocity) < double.Epsilon)
+        if (rotating.AngularVelocity.IsZero)
         {
             throw new CommandRejectedException(
                 $"Object '{_item.Id}' cannot rotate because AngularVelocity is zero.");

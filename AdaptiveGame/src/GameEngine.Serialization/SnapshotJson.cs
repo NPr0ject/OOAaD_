@@ -73,6 +73,13 @@ public sealed class ObjectValueJsonConverter : JsonConverter<object?>
                     element.GetProperty("y").GetDouble());
             }
 
+            if (string.Equals(marker, "Angle", StringComparison.Ordinal))
+            {
+                return new Angle(
+                    element.GetProperty("k").GetInt32(),
+                    element.GetProperty("n").GetInt32());
+            }
+
             if (string.Equals(marker, "GameItemRef", StringComparison.Ordinal) &&
                 element.TryGetProperty("id", out var id))
             {
@@ -110,6 +117,13 @@ public sealed class ObjectValueJsonConverter : JsonConverter<object?>
                 writer.WriteString("$type", "Vector2");
                 writer.WriteNumber("x", vector.X);
                 writer.WriteNumber("y", vector.Y);
+                writer.WriteEndObject();
+                return;
+            case Angle angle:
+                writer.WriteStartObject();
+                writer.WriteString("$type", "Angle");
+                writer.WriteNumber("k", angle.Numerator);
+                writer.WriteNumber("n", angle.Denominator);
                 writer.WriteEndObject();
                 return;
             case string text:

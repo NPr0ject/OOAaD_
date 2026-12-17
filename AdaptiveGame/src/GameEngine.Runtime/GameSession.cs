@@ -17,6 +17,7 @@ public sealed class GameSession
     private readonly GameMetricsRegistry? _metricsRegistry;
     private readonly RuleEngine _ruleEngine;
     private bool _initialized;
+    private bool _softStopRequested;
 
     public GameSession(
         GameDefinition definition,
@@ -62,6 +63,13 @@ public sealed class GameSession
     public GameMetrics Metrics { get; }
 
     public bool IsInitialized => _initialized;
+
+    /// <summary>
+    /// Запрошен мягкий stop: команды продолжают приниматься, пока очередь не
+    /// опустеет; после этого игра переходит в <see cref="GameStatus.Stopped"/>.
+    /// Полный <see cref="GameStatus.Stopped"/> отклоняет команды сразу.
+    /// </summary>
+    public bool IsSoftStopRequested => _softStopRequested;
 
     /// <summary>
     /// Включает транзакционный режим (находки №7/№12): <see cref="Tick"/> оборачивает
@@ -150,6 +158,27 @@ public sealed class GameSession
             $"Game '{Definition.Id}' stopped; snapshot can restore it later."));
     }
 
+    /// <summary>
+    /// Мягкий stop: новые команды принимаются до опустошения очереди. Когда
+    /// очередь пуста, игра переводится в <see cref="GameStatus.Stopped"/>,
+    /// публикуется <c>GameSoftStopped</c>; snapshot можно снять как обычно.
+    /// </summary>
+    public void RequestSoftStop()
+    {
+        if (World.Status != GameStatus.Running)
+        {
+            throw new InvalidOperationException(
+                $"Cannot soft-stop game '{Definition.Id}' with status {World.Status}; " +
+                $"expected {GameStatus.Running}.");
+        }
+
+        _softStopRequested = true;
+        Events.Publish(new GameEvent(
+            "SoftStopRequested",
+            $"Game '{Definition.Id}' will stop after the queue is drained.",
+            new Dictionary<string, object?> { ["gameId"] = Definition.Id }));
+    }
+
     public EnqueueResult Enqueue(
         string commandKey,
         IReadOnlyDictionary<string, object?> arguments,
@@ -193,6 +222,12 @@ public sealed class GameSession
         if (!_queue.TryDequeue(out var envelope))
         {
             Metrics.SetQueueCount(_queue.Count);
+
+            if (_softStopRequested)
+            {
+                CompleteSoftStop();
+            }
+
             return new TickResult(CommandExecuted: false);
         }
 
@@ -265,6 +300,14 @@ public sealed class GameSession
             new TickCommand(World, Events).Execute();
             Metrics.OnTick();
             Metrics.SetStatus(World.Status);
+
+            // Soft stop завершается, как только очередь опустела: команда
+            // выполнена, новых команд больше не требуется.
+            if (_softStopRequested && _queue.Count == 0)
+            {
+                CompleteSoftStop();
+            }
+
             return new TickResult(CommandExecuted: true, envelope);
         }
         catch (CommandRejectedException exception)
@@ -313,6 +356,23 @@ public sealed class GameSession
     {
         Metrics.SetStatus(World.Status);
         Metrics.SetQueueCount(_queue.Count);
+    }
+
+    /// <summary>
+    /// Завершение мягкого stop: очередь опустела, игра уходит в Stopped.
+    /// Снимается с учёта в реестре метрик, как и <see cref="Stop"/>.
+    /// </summary>
+    private void CompleteSoftStop()
+    {
+        _softStopRequested = false;
+        World.Status = GameStatus.Stopped;
+        Metrics.SetStatus(World.Status);
+        Metrics.SetQueueCount(_queue.Count);
+        _metricsRegistry?.Unregister(Metrics.SessionId);
+        Events.Publish(new GameEvent(
+            "GameSoftStopped",
+            $"Game '{Definition.Id}' stopped after draining its command queue.",
+            new Dictionary<string, object?> { ["gameId"] = Definition.Id }));
     }
 
     /// <summary>
