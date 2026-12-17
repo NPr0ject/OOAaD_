@@ -101,3 +101,8 @@ C:\Users\PC\OOAaD_\GameServer.Tests\obj\Debug\net8.0\refint\GameServer.Tests.dll
 C:\Users\PC\OOAaD_\GameServer.Tests\obj\Debug\net8.0\GameServer.Tests.pdb
 C:\Users\PC\OOAaD_\GameServer.Tests\obj\Debug\net8.0\GameServer.Tests.genruntimeconfig.cache
 C:\Users\PC\OOAaD_\GameServer.Tests\obj\Debug\net8.0\ref\GameServer.Tests.dll
+C:\Users\PC\OOAaD_\GameServer.Tests\bin\Debug\net8.0\Castle.Core.dll
+C:\Users\PC\OOAaD_\GameServer.Tests\bin\Debug\net8.0\Moq.dll
+C:\Users\PC\OOAaD_\GameServer.Tests\bin\Debug\net8.0\System.Diagnostics.EventLog.dll
+C:\Users\PC\OOAaD_\GameServer.Tests\bin\Debug\net8.0\runtimes\win\lib\net6.0\System.Diagnostics.EventLog.Messages.dll
+C:\Users\PC\OOAaD_\GameServer.Tests\bin\Debug\net8.0\runtimes\win\lib\net6.0\System.Diagnostics.EventLog.dll
