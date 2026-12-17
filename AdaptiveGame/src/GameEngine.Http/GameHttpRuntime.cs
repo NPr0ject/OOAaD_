@@ -3,6 +3,7 @@ using GameEngine.Abstractions;
 using GameEngine.Adapters;
 using GameEngine.Dsl;
 using GameEngine.Hosting;
+using GameEngine.IoC;
 using GameEngine.Runtime;
 using GameEngine.Serialization;
 

@@ -139,4 +139,28 @@ public sealed class HttpServerOperationsTests
         Assert.True(runtime.AddRule(spec));
         Assert.False(runtime.AddRule(spec));
     }
+
+    /// <summary>
+    /// Скоупы видны снаружи: дерево root → game scope, у root — системные
+    /// регистрации IoC, у игры — capability; карта thread → scope заполнена.
+    /// </summary>
+    [Fact]
+    public void Scopes_endpoint_exposes_tree_and_thread_map()
+    {
+        var runtime = new GameHttpRuntime("scopes", Source);
+        var state = ScopeIntrospection.Describe(runtime.Session.Scope);
+
+        Assert.True(state.Scopes.Count >= 2);
+        var root = state.Scopes[0];
+        Assert.True(root.IsRoot);
+        Assert.Null(root.ParentId);
+        Assert.Contains(root.Registrations, r => r.Key == "IoC.Register");
+
+        var game = state.Scopes[^1];
+        Assert.False(game.IsRoot);
+        Assert.Equal(root.Id, game.ParentId);
+        Assert.Contains(game.Registrations, r => r.Key == "Movement");
+
+        Assert.NotEmpty(state.ThreadScopeMap);
+    }
 }

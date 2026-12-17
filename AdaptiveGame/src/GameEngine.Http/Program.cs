@@ -115,5 +115,8 @@ app.MapPost("/api/rules", (RuleSpecDto rule, GameHttpRuntime game) =>
 app.MapGet("/api/rules", (GameHttpRuntime game) =>
     Results.Ok(game.Session.Rules.Rules.Select(rule => rule.Name).ToArray()));
 
+// Скоупы: дерево root -> game scope + thread -> scope карта.
+app.MapGet("/api/scopes", (GameHttpRuntime game) => Results.Ok(ScopeIntrospection.Describe(game.Session.Scope)));
+
 app.Run();
 return 0;

@@ -47,6 +47,14 @@ internal static class DashboardPage
         .log { max-height: 190px; overflow: auto; font-size: 11px; color: #9fb0cf; line-height: 1.7; }
         .ok { color: #3dd68c; } .err { color: #ef5f6b; }
         .two { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+        .subtle { font-size: 11px; color: #93a4c6; margin-bottom: 8px; }
+        .scope { margin: 6px 0; padding: 8px 10px; border-left: 2px solid #33507f; }
+        .scope.depth-0 { border-color: #7fa7ff; }
+        .scope-id { font-family: Consolas, monospace; color: #7fa7ff; font-size: 12px; }
+        .scope-keys { margin-top: 5px; display: flex; flex-wrap: wrap; gap: 4px; }
+        .scope-keys code { font-size: 10px; }
+        .trow { font-size: 12px; padding: 4px 0; border-bottom: 1px solid #1b2338; }
+        .trow b { color: #7fa7ff; font-weight: 500; }
         """;
 
     private const string Script = """
@@ -64,6 +72,18 @@ internal static class DashboardPage
           return data;
         };
         const STATUS_CHAIN = ['Created','Lobby','Running','Paused','Stopped','Finished','Failed'];
+        const renderScopes = (data) => {
+          const rows = (data.scopes || []).map(s =>
+            '<div class="scope depth-' + s.depth + '">' +
+            '<span class="scope-id">' + s.id + '</span>' +
+            (s.isRoot ? ' <span class="chip on">root</span>' : ' <span class="chip">game</span>') +
+            '<div class="scope-keys">' + (s.registrations || []).map(r => '<code>' + r.key + '</code>').join(' ') + '</div>' +
+            '</div>').join('');
+          $('scopeTree').innerHTML = rows || '— пусто —';
+          const threads = Object.entries(data.threadScopeMap || {})
+            .map(([tid, sid]) => '<div class="trow"><b>' + tid + '</b> → ' + sid + '</div>').join('');
+          $('threadMap').innerHTML = threads || '— нет активных потоков —';
+        };
         async function refresh() {
           try {
             const state = await (await fetch('/api/state')).json();
@@ -78,6 +98,7 @@ internal static class DashboardPage
               c.classList.toggle('on', STATUS_CHAIN.indexOf(c.dataset.step) <= idx));
             const rules = await (await fetch('/api/rules')).json();
             $('rules').textContent = (rules || []).length ? rules.join(', ') : '— нет правил —';
+            renderScopes(await (await fetch('/api/scopes')).json());
             const rows = (state.objects || []).map(o =>
               '<tr><td><code>' + o.id + '</code></td><td>' + o.type + '</td><td>' +
               (o.destroyed ? '<span class="err">destroyed</span>' : '<span class="ok">alive</span>') +
@@ -167,6 +188,19 @@ internal static class DashboardPage
                       <h2>Объекты мира</h2>
                       <table><thead><tr><th>id</th><th>type</th><th>status</th><th>properties</th></tr></thead>
                       <tbody id="objectsBody"></tbody></table>
+                    </div>
+                    <div class="card" style="grid-column: 1 / -1">
+                      <h2>Скоупы и потоки</h2>
+                      <div class="two">
+                        <div>
+                          <div class="subtle">Дерево scope (root → игра): регистрации команд и стратегий</div>
+                          <div id="scopeTree" class="log">—</div>
+                        </div>
+                        <div>
+                          <div class="subtle">Thread-local: какой поток в каком scope (GameScopes.ThreadScopeMap)</div>
+                          <div id="threadMap" class="log">—</div>
+                        </div>
+                      </div>
                     </div>
                     <div class="card" style="grid-column: 1 / -1">
                       <h2>Журнал операций</h2>
