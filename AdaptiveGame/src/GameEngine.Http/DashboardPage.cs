@@ -98,7 +98,6 @@ internal static class DashboardPage
             document.querySelectorAll('.chip[data-step]').forEach(c =>
               c.classList.toggle('on', STATUS_CHAIN.indexOf(c.dataset.step) <= idx));
             const rules = await (await fetch('/api/rules')).json();
-            $('rules').textContent = (rules || []).length;
             $('rulesCount').textContent = (rules || []).length;
             $('rulesList').textContent = (rules || []).length ? rules.join(', ') : '— нет правил —';
             renderScopes(await (await fetch('/api/scopes')).json());
