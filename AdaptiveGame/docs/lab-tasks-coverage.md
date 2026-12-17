@@ -36,23 +36,23 @@
 
 | Элемент | Статус | Где |
 |---|---|---|
-| Команда выстрела (фотонная торпеда) | ✅ | `GameEngine.Commands.ShootCommand` (CheckAmmo → Spawn → SpendAmmo) + policy-обёртка `ShootProjectileCommand`; capability `Shoot` — macro |
+| Команда выстрела (фотонная торпеда) — в стиле референса `FireCommand` | ✅ | `GameEngine.Policies.SpaceArena.FireCommand`: боезапас (ShootCommand) → спавн торпеды → скорость по направлению (Weapon.Setup-аналог) → добавление в мир → запуск движения (Actions.Start-аналог); + прежняя обёртка `ShootProjectileCommand` |
 | Репозиторий игровых объектов | ✅ | `IGameObjectStore`/`GameWorld` (Find/Add/Remove/FindByType/Alive) |
-| Торпеда движется в игре | ✅ | торпеда = `GameItem` с `Velocity`, движется через ту же capability `Movement` (MoveForwardCommand); спавн через `SpawnObjectCommand` |
+| Торпеда движется в игре | ✅ | торпеда = `GameItem` с `Velocity`, движение через `MoveForwardCommand` (первый шаг выполняется сразу, далее — по тикам) |
 | Класс игры — вычисление состояния | ✅ | `GameSession` (тик: dequeue → resolve → execute → rules → tick++), `GameWorld` |
 | Авторизация | ✅ | `CheckAccessCommand` + `IUserAccessValidator` (первый шаг макрокоманды действия) |
-| Попадание выводит из строя | ✅ | `DestroyShipCommand`/`MarkDestroyedCommand` |
+| Попадание выводит из строя | ✅ | `CheckCollisionCommand` → `DestroyShipCommand` → `MarkDestroyedCommand` |
 | Победа флотилии (все корабли соперника выведены) | ✅ | `CheckWinConditionCommand` → `EndGameCommand` (последняя живая команда побеждает) |
 
 ## ТЗ №3: коллизии как бинарная классификация, O(1)
 
 | Элемент | Статус | Где |
 |---|---|---|
-| Определение коллизии двух объектов (форма произвольная) | ✅ | `CollisionChecker.FindIntersections` (лучи/рёбра, произвольные полигоны) |
-| Алгоритм подготовки данных + сохранение в файл + загрузка в память | ✅ | `CollisionDataGenerator` генерирует векторы; **файловое хранилище — добавлено в этом коммите** (`CollisionDataFile`: бинарный файл пары объектов, загрузка в память) |
+| Определение коллизии двух объектов (форма произвольная) | ✅ | `CollisionChecker.FindIntersections` (лучи/рёбра, произвольные полигоны) — алгоритм 1-в-1 с `CollisionDataChecker` референса |
+| Алгоритм подготовки данных + сохранение в файл + загрузка в память | ✅ | `CollisionDataGenerator` генерирует векторы; `CollisionDataFile` (и в `GameServer/Strategies` — бинарный, и в `GameEngine.Policies.Collisions` — текстовый формат референса «x y vx vy» по строкам) |
 | O(1) коллизия независимо от формы | ✅ | precomputed-векторы: проверка пары = одно сравнение вектора по digest (не зависит от числа вершин) |
 | Интеграция в движение корабля | ✅ | `CheckCollisionAreaCommand` вызывается из macro тика по сетке соседей |
-| Дискретная модель: коллизия «между кадрами» | ✅ | векторы (x, y, dx, dy) учитывают скорость сближения |
+| Дискретная модель: коллизия «между кадрами» | ✅ | векторы (x, y, vx, vy) учитывают скорость сближения; `CollisionMath` референса покрыт эквивалентной проверкой отрезка пути |
 
 ## ТЗ №4: авто-регистрация адаптеров
 
