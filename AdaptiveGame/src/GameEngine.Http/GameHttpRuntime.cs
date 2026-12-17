@@ -35,11 +35,13 @@ public sealed record CommandRequest(
 public sealed class GameHttpRuntime
 {
     private readonly GameHost _host;
+    private readonly string _source;
 
     public GameHttpRuntime(string gameId, string source)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(gameId);
         ArgumentException.ThrowIfNullOrWhiteSpace(source);
+        _source = source;
 
         var compiled = new DslCompiler().Compile(source);
         var build = new GameBuilder(
@@ -67,6 +69,32 @@ public sealed class GameHttpRuntime
 
     /// <summary>Мягкий stop: очередь дорабатывает, затем игра уходит в Stopped.</summary>
     public void SoftStop() => _host.SoftStop();
+
+    /// <summary>
+    /// Перезапуск: текущее состояние уходит в snapshot, сессия пересоздаётся из
+    /// исходного DSL и восстанавливается из snapshot (cold migration внутри
+    /// одного процесса) — игра продолжает с того же тика.
+    /// </summary>
+    public void Restart()
+    {
+        var compiled = new DslCompiler().Compile(_source);
+        _host.Restart(() => new GameBuilder(
+                _host.Session.Definition.Id,
+                AdapterFactoryBuilder.Create(),
+                new InMemoryGameEventSink())
+            .WithCompiledGame(compiled)
+            .Build());
+    }
+
+    /// <summary>
+    /// Добавляет правило через конструктор правил во время работы игры.
+    /// Возвращает false, если правило с таким именем уже зарегистрировано.
+    /// </summary>
+    public bool AddRule(RuleSpec spec)
+    {
+        ArgumentNullException.ThrowIfNull(spec);
+        return Session.Rules.Add(RuleComposer.Compose(spec));
+    }
 
     public EnqueueResult Enqueue(CommandRequest request)
     {

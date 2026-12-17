@@ -226,7 +226,9 @@ else {
         if (Test-Path $logFile) { Get-Content $logFile -Tail 20 | ForEach-Object { Write-Host $_ } }
     }
     finally {
-        if ($proc -and -not $proc.HasExited) { $proc.Kill($true) }
+        if ($proc -and -not $proc.HasExited) {
+            try { $proc.Kill() } catch { }
+        }
     }
 }
 

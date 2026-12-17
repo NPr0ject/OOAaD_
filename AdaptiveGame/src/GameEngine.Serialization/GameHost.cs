@@ -87,6 +87,23 @@ public sealed class GameHost
         LastSnapshot = snapshot;
     }
 
+    /// <summary>
+    /// Перезапуск текущей игры: snapshot → остановка → пересоздание фабрикой →
+    /// restore из snapshot. Игра продолжает с того же тика и sequence.
+    /// </summary>
+    public GameBuildResult Restart(Func<GameBuildResult> factory)
+    {
+        ArgumentNullException.ThrowIfNull(factory);
+
+        var snapshot = Snapshot();
+        Session.Stop();
+        var next = factory();
+        GameMigrator.Cold(snapshot, next);
+        _game = next;
+        LastSnapshot = snapshot;
+        return next;
+    }
+
     public void StartFromLastSnapshot(Func<GameBuildResult> factory)
     {
         if (LastSnapshot is null)

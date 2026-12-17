@@ -16,20 +16,54 @@ public sealed class GameRuleException : Exception
 /// <summary>Детерминированный набор правил, применяемых после каждой команды.</summary>
 public sealed class RuleEngine
 {
-    private readonly IReadOnlyList<IGameRule> _rules;
+    private readonly object _sync = new();
+    private readonly List<IGameRule> _rules;
 
     public RuleEngine(IEnumerable<IGameRule>? rules = null)
     {
-        _rules = rules?.ToArray() ?? Array.Empty<IGameRule>();
+        _rules = rules?.ToList() ?? new List<IGameRule>();
     }
 
-    public IReadOnlyList<IGameRule> Rules => _rules;
+    /// <summary>Текущие правила: snapshot без блокировки на время чтения.</summary>
+    public IReadOnlyList<IGameRule> Rules
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _rules.ToArray();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Добавляет правило во время работы (конструктор правил: правила собираются
+    /// в рантайме без правки кода). Возвращает false, если правило с таким именем
+    /// уже есть.
+    /// </summary>
+    public bool Add(IGameRule rule)
+    {
+        ArgumentNullException.ThrowIfNull(rule);
+        lock (_sync)
+        {
+            if (_rules.Any(existing =>
+                    string.Equals(existing.Name, rule.Name, StringComparison.Ordinal)))
+            {
+                return false;
+            }
+
+            _rules.Add(rule);
+            return true;
+        }
+    }
 
     public void Apply(GameRuleContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        foreach (var rule in _rules)
+        // Snapshot правил: правило, добавленное во время Apply, применится со
+        // следующей команды — без гонок по списку.
+        foreach (var rule in Rules)
         {
             try
             {

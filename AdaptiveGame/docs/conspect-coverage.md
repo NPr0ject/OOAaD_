@@ -1,8 +1,17 @@
-# Покрытие конспекта (стр. 1–95)
+# Покрытие конспекта (стр. 1–95) и новые подсистемы
 
 Каждый раздел конспекта сопоставлен с реализацией в `AdaptiveGame/`.
 «Референс» — репозиторий `Baklanov-Daniil/ooaip` (ветка `devtest`), по образцу
 которого выдержаны принципы SOLID/DI/IoC и паттерны Command + Adapter.
+
+## Подсистемы по требованиям лабораторной
+
+| Подсистема | Реализация |
+|---|---|
+| Перезапуск и остановка сервера | `GameHost.Restart` (snapshot → stop → пересоздание → restore), `GameSession.RequestSoftStop`/`Stop`, HTTP `POST /api/restart`, `/api/stop`, `/api/soft-stop`; на уровне сервера — `GameServer.SoftStop/StopNow/Pause/Resume/Restart` |
+| Многопоточность и скоупы | `GameEngine.Server`: N воркеров-потоков (`WorkerLoop`), игра-актор закреплена за воркером по `HashGameRouter` (hash(gameId) mod N), тик выполняется с явным `GameScopes.Enter(scope)` — thread-local scope ставится на потоке воркера; root-scope потокобезопасен, game-scope обслуживается одним потоком |
+| Конструктор правил | `RuleSpec`/`RuleBuilder`/`RuleComposer` в `GameEngine.Runtime` (декларативные условия: свойство объекта, aliveCount, tick, константа; режимы assert/deny); `RuleEngine.Add` — правила добавляются в работающую сессию; HTTP `POST /api/rules`, `GET /api/rules` |
+| Визуализированный запуск | Дашборд `GET /` в `GameEngine.Http` (`DashboardPage`): лампа-статус, цепочка жизненного цикла, метрики tick/sequence/objects/rules, кнопки Tick/Pause/Resume/SoftStop/Stop/Restart, отправка команды, конструктор правил, таблица объектов, журнал операций |
 
 ## Стр. 1–4. Вычислимые функции и ОО-методология
 

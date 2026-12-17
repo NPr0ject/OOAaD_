@@ -97,7 +97,7 @@ public sealed class DependencyDirectionTests
         var forbidden = Projects.Keys
             .Where(name =>
                 name.StartsWith("GameEngine.Policies", StringComparison.Ordinal)
-                || name is "GameEngine.Demo" or "GameEngine.Http"
+                || name is "GameEngine.Demo" or "GameEngine.Http" or "GameEngine.Server"
                     or "GameEngine.Hosting" or "GameEngine.Analyzers")
             .ToArray();
 
@@ -155,7 +155,8 @@ public sealed class DependencyDirectionTests
                 !ArchPaths.CoreProjects.Contains(name, StringComparer.Ordinal)
                 && !name.StartsWith("GameEngine.Policies", StringComparison.Ordinal)
                 && name is not ("GameEngine.Hosting" or "GameEngine.Dsl.Hosting"
-                    or "GameEngine.Demo" or "GameEngine.Http" or "GameEngine.Analyzers"))
+                    or "GameEngine.Demo" or "GameEngine.Http" or "GameEngine.Server"
+                    or "GameEngine.Analyzers"))
             .OrderBy(name => name, StringComparer.Ordinal)
             .ToArray();
 

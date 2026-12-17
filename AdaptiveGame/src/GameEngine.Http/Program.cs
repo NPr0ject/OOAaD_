@@ -1,4 +1,5 @@
 using GameEngine.Http;
+using GameEngine.Runtime;
 
 var fileIndex = Array.IndexOf(args, "--file");
 if (fileIndex < 0 || fileIndex + 1 >= args.Length)
@@ -22,9 +23,9 @@ builder.Services.AddSingleton(runtime);
 
 var app = builder.Build();
 
-app.MapGet("/", () => Results.Redirect("/api/state"));
+app.MapGet("/", () => Results.Text(DashboardPage.HtmlDashboard, "text/html; charset=utf-8"));
 
-app.MapGet("/api/health", () => Results.Ok(new { status = "ok", game = gameId }));
+app.MapGet("/api/health", (GameHttpRuntime game) => Results.Ok(new { status = "ok", game = gameId }));
 
 app.MapGet("/api/state", (GameHttpRuntime game) => Results.Ok(game.State()));
 
@@ -88,7 +89,31 @@ app.MapPost("/api/soft-stop", (GameHttpRuntime game) =>
     return Results.Ok(game.State());
 });
 
+// Перезапуск: snapshot -> пересоздание сессии -> restore -> Running.
+app.MapPost("/api/restart", (GameHttpRuntime game) =>
+{
+    game.Restart();
+    return Results.Ok(new { restarted = true, state = game.State() });
+});
+
+// Конструктор правил: POST правила в рантайме.
+app.MapPost("/api/rules", (RuleSpecDto rule, GameHttpRuntime game) =>
+{
+    try
+    {
+        var added = game.AddRule(rule.ToSpec());
+        return added
+            ? Results.Ok(new { added = true, rule = rule.Name })
+            : Results.Conflict(new { error = $"Rule '{rule.Name}' already exists." });
+    }
+    catch (ArgumentException exception)
+    {
+        return Results.BadRequest(new { error = exception.Message });
+    }
+});
+
+app.MapGet("/api/rules", (GameHttpRuntime game) =>
+    Results.Ok(game.Session.Rules.Rules.Select(rule => rule.Name).ToArray()));
+
 app.Run();
 return 0;
-
-public partial class Program;
