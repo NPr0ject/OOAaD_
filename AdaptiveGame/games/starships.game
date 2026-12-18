@@ -1,0 +1,34 @@
+game "Starships"
+
+team Team1
+team Team2
+
+interface IMovingObject {
+    property Position: Vector2
+    command Move(delta: Vector2)
+}
+
+object Starship implements IMovingObject {
+    team: Team1
+    property Position: Vector2 = (0, 0)
+    property Angle: Number = 0
+    property Fuel: Number = 100
+}
+
+command MoveForward(ship: Starship, delta: Vector2) {
+    ship.Position = ship.Position + delta
+}
+
+command SpendFuel(ship: Starship, amount: Number) {
+    ship.Fuel = ship.Fuel - amount
+}
+
+command Movement(ship: Starship, delta: Vector2 = (1, 0)) {
+    check ship.Fuel > 0
+    MoveForward(ship, delta)
+    SpendFuel(ship, 1)
+}
+
+initial "ship-1": Starship
+
+capability "Movement" = Movement

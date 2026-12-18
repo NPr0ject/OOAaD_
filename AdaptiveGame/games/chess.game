@@ -1,0 +1,21 @@
+game "Chess"
+
+team White
+team Black
+
+object Knight {
+    team: White
+    property Position: Vector2 = (1, 0)
+    property HasMoved: Boolean = false
+}
+
+command KnightMove(piece: Knight, target: Vector2 = (3, 1)) {
+    check target.x == piece.Position.x + 2
+    check target.y == piece.Position.y + 1
+    piece.Position = target
+    piece.HasMoved = true
+}
+
+initial "knight-1": Knight
+
+capability "Movement" = KnightMove

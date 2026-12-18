@@ -1,0 +1,192 @@
+# AdaptiveGame
+
+Новый проект по дисциплине ООАиП. Это **не игра**, а адаптивный игровой движок:
+правила конкретной игры приходят из внешнего файла, а код движка не переписывается
+под каждый новый набор объектов, команд и перемещений.
+
+Старый `SpaceArena` заархивирован:
+
+```text
+C:\stud\5 sem\OOAIP\_archive\SpaceArena_20261106.zip
+```
+
+## Документы
+
+* [docs/TZ.md](docs/TZ.md) — основное техническое задание.
+* [docs/dsl.md](docs/dsl.md) — язык описания игры, грамматика и примеры.
+* [docs/implementation-plan.md](docs/implementation-plan.md) — план Builder → MacroCommand
+  и каталог всех команд.
+* [docs/ioc.md](docs/ioc.md) — API IoC преподавателя и схема интеграции.
+* [docs/serialization.md](docs/serialization.md) — snapshot, delta, cold/hot
+  migration и ограничения восстановления.
+* [docs/repo-reuse.md](docs/repo-reuse.md) — что можно взять из `repo_last_semester`,
+  а что придётся переделать.
+* [docs/abstractions.md](docs/abstractions.md) — карта абстракций и Mermaid-схемы.
+* [docs/abstractions.canvas](docs/abstractions.canvas) — то же в Obsidian Canvas.
+* [docs/ai-agents.md](docs/ai-agents.md) — AI-агенты разработки, схемы работы и
+  оценка расхода токенов.
+* [docs/git-strategy.md](docs/git-strategy.md) — история коммитов и система
+  веток для клонированного репозитория.
+* [docs/solid-review.md](docs/solid-review.md) — SOLID-ревью, риски и
+  приоритетный план исправлений, статус после рефакторинга.
+* [docs/refactoring-plan.md](docs/refactoring-plan.md) — план рефакторинга и
+  статус выполнения шагов.
+* [docs/traceability.md](docs/traceability.md) — трассировка требований ТЗ на
+  тесты, числа и пробелы покрытия.
+* [docs/analyzers.md](docs/analyzers.md) — SOLID-анализатор GE0001–GE0004:
+  правила, severity (`error` — нарушение ломает сборку) и примеры срабатывания.
+* [docs/onboarding.md](docs/onboarding.md) — онбординг: как поднять решение,
+  структура репозитория и типовые задачи.
+* [docs/pull-requests.md](docs/pull-requests.md) — правила подготовки и ревью
+  pull request'ов.
+* [docs/LAB-REPORT.md](docs/LAB-REPORT.md) — итоговый отчёт по лабораторной:
+  прогоны, метрики, схема зависимостей и ограничения.
+* [docs/reviewer-report.md](docs/reviewer-report.md) — отчёт независимого
+  ревьюера: что проверено «на прочность» мутациями, какие слабые места найдены и
+  что осталось незакрытым. Полезно прочитать до защиты.
+* [../AGENTS.md](../AGENTS.md) — общие правила workspace для всех агентов.
+
+## Главная идея
+
+```text
+game.game  ──►  DSL-компилятор  ──►  GameDefinition
+                                      │
+                                      ├─ объекты и команды
+                                      ├─ правила и стратегии
+                                      └─ регистрации в scope
+                                                │
+IoC.Resolve<ICommand>("Movement", obj) ◄────────┘
+```
+
+Один и тот же вызов `IoC.Resolve<ICommand>("Movement", obj)` должен работать и для
+корабля, и для танка, и для шахматного коня. Конкретная реализация выбирается из
+текущего scope, а не из `if (obj is Ship)`.
+
+## Текущий статус
+
+Реализован первый рабочий вертикальный срез движка:
+
+* solution `AdaptiveGame/GameEngine.sln` и 15 проектов: 12 в `src/` и 3 в
+  `tests/`;
+* `GameEngine.Abstractions`: `ICommand`, `IGameItem`, `GameItem`, `GameWorld`,
+  `PropertyKey`, `IScope`, порт `IRawScope`, `CommandEnvelope`, `GameDefinition`,
+  порты объектов;
+* `GameEngine.IoC`: фасад над `core.dll`/`scopes.dll`, `Scope` (композиция
+  собственного словаря регистраций, без наследования `Dictionary`), `GameScopes`,
+  `InSeparateScopeCommand`;
+* `GameEngine.Adapters`: `DispatchProxy`-адаптеры, `AdapterPropertyDispatcher` и
+  `AdapterMethodDispatcher` (кэш `MethodInfo`), auto/custom property strategies,
+  ключи `FullName.Property`, наследование контрактов;
+* `GameEngine.Commands`: только обобщённые команды ядра — `SpawnObjectCommand`,
+  `DestroyObjectCommand`, `CreateObjectCommand`, `MoveCommand`, `ShootCommand`,
+  `TurnCommand`, macro-композиции и команды жизненного цикла;
+* `GameEngine.Policies.SpaceArena`: игровая лексика `SpaceArena` —
+  `SpawnShipCommand`, `SpawnMeteorCommand`, `CallFuelTruckCommand`,
+  `DestroyShipCommand` и матчмейкинг;
+* `GameEngine.Runtime`: `GameBuilder`, `GameSession`, ограниченная `CommandQueue`
+  с idempotency key и окном дедупликации `MaxSize * 4`, канонический `CanonicalJson`,
+  `TickCommand`, `RuleEngine`/`IGameRule`, opt-in декоратор
+  `WorldTransactionCommand`, метрики и реестр активных игр;
+* `GameEngine.Dsl`: lexer/parser/validator/compiler и runtime-исполнение
+  `check`, выражений, присваиваний, `if/else`, вложенных команд, `initial`
+  объектов и `DslCompiler.CompileFile(...)`; ссылки на `GameEngine.Dsl` из
+  `GameEngine.Runtime` больше нет;
+* `GameEngine.Hosting`: extension `WithCompiledGame` — связка Runtime и Dsl;
+* `GameEngine.Serialization`: JSON snapshot с RNG, delta, cold/hot migration,
+  `HotMigrationReplica` с обнаружением gap/duplicate, `GameHost` для
+  Pause/Snapshot/Stop/Start/Resume;
+* `GameEngine.Demo`: загрузка `.game`-файлов, два scope с одинаковым ключом
+  `"Movement"` для корабля и танка;
+* `GameEngine.Http`: минимальный Kestrel-хост с `/api/state`, `/api/commands`,
+  `/api/tick`, `/api/pause`, `/api/resume`, `/api/snapshot`, `/api/stop`;
+* `GameEngine.Analyzers`: SOLID-анализатор GE0001–GE0004, подключённый к
+  проектам `src/` как analyzer (`OutputItemType="Analyzer"`) из
+  `src/Directory.Build.props` — зависимость времени сборки, не runtime;
+* `GameEngine.Tests` — 122 теста, `GameEngine.ArchTests` — 29 тестов,
+  `GameEngine.Analyzers.Tests` — 27 тестов, итого 178; `dotnet build` даёт
+  0 warnings и 0 errors.
+
+Builder собирает `InitializeGameCommand` — macro из регистраций capability,
+создания объектов, `StartGameCommand` и `ShowStartCommand`.
+
+После каждой команды `GameSession` применяет `IGameRule` из `WithRule(...)`,
+и только затем увеличивает tick. Правило получает `GameRuleContext` с миром,
+scope, адаптерами, событиями и выполненной командой; исключение правила
+публикует `RuleFailed` и не увеличивает tick.
+
+Семантика ошибки правила по умолчанию: команда уже применена, отката нет. Это явно
+зафиксировано тестом-якорем `RuleEngineTests.Rule_failure_is_reported_and_does_not_increment_tick`.
+Транзакционный режим включается явно через `GameBuilder.WithTransactionalRules()`
+(свойство `GameSession.IsTransactionalRules`) и реализуется декоратором
+`WorldTransactionCommand`, который снимает снимок мира и очередей и откатывает его
+при исключении. Метрики, опубликованные события и внешние side effects не
+откатываются.
+
+DSL подключается к Builder через `WithCompiledGame(...)` из
+`GameEngine.Hosting`: пример есть в `DslTests`, формат описан в
+[docs/dsl.md](docs/dsl.md). Snapshot API находится в `GameSnapshotFactory`,
+`GameSnapshotSerializer`, `GameSnapshotDeltaFactory`, `HotMigrationReplica` и
+`GameMigrator`.
+
+## Запуск
+
+```powershell
+dotnet build AdaptiveGame\GameEngine.sln
+dotnet test AdaptiveGame\tests\GameEngine.Tests\GameEngine.Tests.csproj
+dotnet run --project AdaptiveGame\src\GameEngine.Demo\GameEngine.Demo.csproj
+```
+
+Demo без аргументов строит две игры в разных scope, вызывает одинаковый
+`GameIoC.Resolve<ICommand>("Movement", obj)` и показывает разные результаты для
+корабля и танка.
+
+Загрузка файла игры:
+
+```powershell
+dotnet run --project AdaptiveGame\src\GameEngine.Demo\GameEngine.Demo.csproj -- run --file AdaptiveGame\games\starships.game
+```
+
+Можно передать несколько файлов в одном процессе — каждый получит свой scope:
+
+```powershell
+dotnet run --project AdaptiveGame\src\GameEngine.Demo\GameEngine.Demo.csproj -- run --file AdaptiveGame\games\starships.game --file AdaptiveGame\games\tanks.game
+```
+
+Тот же бинарник принимает `games/tanks.game` и `games/chess.game`; DSL-компилятор
+не привязан к конкретной игре.
+
+Минимальный HTTP-хост:
+
+```powershell
+dotnet run --project AdaptiveGame\src\GameEngine.Http\GameEngine.Http.csproj -- --file C:\stud\5 sem\OOAIP\AdaptiveGame\games\starships.game --urls http://127.0.0.1:5099
+```
+
+Основные endpoints: `GET /api/state`, `POST /api/commands`, `POST /api/tick`,
+`POST /api/pause`, `POST /api/resume`, `GET /api/snapshot`, `POST /api/stop`.
+`GameHttpRuntime` отделён от endpoint-маппинга и покрыт тестами без запуска
+Kestrel.
+
+## Проверки
+
+Полный прогон — скрипт `AdaptiveGame\tools\verify.ps1`:
+
+```powershell
+powershell -File AdaptiveGame\tools\verify.ps1
+```
+
+Он проверяет:
+
+* сборку решения `AdaptiveGame\GameEngine.sln`; правила `GE0001`…`GE0004`
+  переведены в `.editorconfig` в severity `error`, а шлюз дополнительно падает,
+  если в выводе сборки есть предупреждения или диагностики `GE****`
+  (обойти можно ключом `-AllowWarnings`);
+* тестовые проекты `GameEngine.Tests`, `GameEngine.ArchTests` и
+  `GameEngine.Analyzers.Tests`;
+* запуск demo без аргументов;
+* запуск demo по каждому файлу `games/*.game` — chess, starships, tanks;
+* HTTP smoke: `/api/health`, `/api/state`, `POST /api/commands`, `POST /api/tick`,
+  `GET /api/snapshot`, `POST /api/stop`.
+
+Последний прогон (2026-11-29): сборка — 0 warnings и 0 errors; тесты — 122 + 29 +
+27 = 178 пройдено, 0 пропущено; `verify.ps1` — «Все проверки пройдены: 9».
+

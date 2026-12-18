@@ -1,0 +1,29 @@
+game "Tanks"
+
+team Red
+team Blue
+
+interface IMovingObject {
+    property Position: Vector2
+    command Move(delta: Vector2)
+}
+
+object Tank implements IMovingObject {
+    team: Red
+    property Position: Vector2 = (4, 4)
+    property TrackSpeed: Number = 2
+    property Direction: Vector2 = (1, 0)
+}
+
+command TrackMove(tank: Tank, cells: Vector2) {
+    tank.Position = tank.Position + tank.Direction * cells.x
+}
+
+command Movement(tank: Tank, cells: Vector2 = (1, 0)) {
+    check tank.TrackSpeed > 0
+    TrackMove(tank, cells)
+}
+
+initial "tank-1": Tank
+
+capability "Movement" = Movement

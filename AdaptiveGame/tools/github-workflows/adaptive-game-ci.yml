@@ -1,0 +1,102 @@
+name: AdaptiveGame CI
+
+# Проверки движка AdaptiveGame. Workflow лежит в корне репозитория
+# (.github/workflows/), потому что GitHub читает только этот каталог,
+# а сам движок живёт в подкаталоге AdaptiveGame/.
+
+on:
+  push:
+    branches:
+      - adaptive/develop
+      - 'stage/**'
+    paths:
+      - 'AdaptiveGame/**'
+      - '.github/workflows/adaptive-game-ci.yml'
+  pull_request:
+    branches:
+      - adaptive/develop
+      - main
+    paths:
+      - 'AdaptiveGame/**'
+      - '.github/workflows/adaptive-game-ci.yml'
+  workflow_dispatch:
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+
+jobs:
+  build-and-test:
+    name: build + tests
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Restore
+        run: dotnet restore AdaptiveGame/GameEngine.sln
+
+      - name: Build
+        run: dotnet build AdaptiveGame/GameEngine.sln --no-restore --configuration Release
+
+      - name: SOLID gate (analyzer diagnostics GE0001..GE0004)
+        shell: pwsh
+        run: |
+          $log = & dotnet build AdaptiveGame/GameEngine.sln --no-restore --configuration Release -v:minimal 2>&1
+          $exit = $LASTEXITCODE
+          $log | ForEach-Object { Write-Host $_ }
+
+          # Ищем код диагностики, а не слово 'warning': правила включены как
+          # error, поэтому нарушение приходит как error GE000x.
+          $violations = @($log | Select-String -Pattern 'GE\d{4}')
+          $warnings = @($log | Select-String -Pattern 'warning [A-Z]{2,}\d+')
+          if ($violations.Count -gt 0) {
+            $violations | ForEach-Object { Write-Host $_ }
+            Write-Error "Нарушены правила SOLID-анализатора: $($violations.Count) шт."
+            exit 1
+          }
+          if ($warnings.Count -gt 0) {
+            $warnings | ForEach-Object { Write-Host $_ }
+            Write-Error "Сборка содержит предупреждения: $($warnings.Count) шт. Шлюз SOLID блокирующий."
+            exit 1
+          }
+          if ($exit -ne 0) {
+            Write-Error "dotnet build завершился с кодом $exit."
+            exit 1
+          }
+          Write-Host 'Нарушений SOLID-правил и предупреждений сборки нет.'
+
+      - name: Test
+        shell: pwsh
+        run: |
+          $failed = @()
+          Get-ChildItem -Path AdaptiveGame/tests -Filter *.csproj -Recurse |
+            Where-Object { $_.FullName -notmatch '\\(bin|obj)\\' } |
+            ForEach-Object {
+              Write-Host "::group::dotnet test $($_.Name)"
+              dotnet test $_.FullName --no-build --configuration Release --nologo
+              if ($LASTEXITCODE -ne 0) { $failed += $_.Name }
+              Write-Host '::endgroup::'
+            }
+          if ($failed.Count -gt 0) {
+            Write-Error "Провалились тестовые проекты: $($failed -join ', ')"
+            exit 1
+          }
+
+      - name: Demo smoke (starships + tanks + chess)
+        shell: pwsh
+        run: |
+          $demo = 'AdaptiveGame/src/GameEngine.Demo/GameEngine.Demo.csproj'
+          dotnet run --project $demo --configuration Release --no-build
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Get-ChildItem AdaptiveGame/games -Filter *.game | ForEach-Object {
+            dotnet run --project $demo --configuration Release --no-build -- run --file $_.FullName
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }

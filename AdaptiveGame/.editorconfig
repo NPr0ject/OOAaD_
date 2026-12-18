@@ -1,0 +1,77 @@
+root = true
+
+# Кодировка и переводы строк для всего проекта.
+[*]
+charset = utf-8
+end_of_line = crlf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 4
+
+[*.{cs,csproj,props,targets,sln,game,json,md,ps1,yml,yaml}]
+indent_size = 4
+
+[*.{csproj,props,targets,json,yml,yaml}]
+indent_size = 2
+
+[*.md]
+trim_trailing_whitespace = false
+
+[*.{game,ps1}]
+indent_size = 4
+
+# ---------------------------------------------------------------------------
+# Стиль C#
+# ---------------------------------------------------------------------------
+[*.cs]
+dotnet_sort_system_directives_first = true
+dotnet_separate_import_directive_groups = false
+csharp_style_namespace_declarations = file_scoped:warning
+csharp_style_var_for_built_in_types = true:silent
+csharp_style_var_when_type_is_apparent = true:silent
+csharp_prefer_braces = true:silent
+csharp_style_prefer_primary_constructors = true:silent
+dotnet_style_readonly_field = true:warning
+dotnet_style_require_accessibility_modifiers = for_non_interface_members:warning
+dotnet_diagnostic.CA1822.severity = none
+dotnet_diagnostic.IDE0005.severity = warning
+
+# ---------------------------------------------------------------------------
+# Правила SOLID-анализатора GameEngine.Analyzers.
+# severity = error  -> нарушение ломает сборку (защита от регрессий к защите);
+# severity = warning -> нарушение только подсвечивается.
+# Для кода src/** (секция [*.cs]) правила включены как error: контроль SOLID
+# блокирующий, а не совещательный. Шлюз tools/verify.ps1 дополнительно падает
+# на любое предупреждение сборки.
+# ---------------------------------------------------------------------------
+
+# GE0001: ядро не должно знать конкретные игровые типы (NFR-01, NFR-04).
+dotnet_diagnostic.GE0001.severity = error
+
+# GE0002: ядро не должно ссылаться на DSL (DIP, OCP).
+dotnet_diagnostic.GE0002.severity = error
+
+# GE0003: вместо цикла for использовать LINQ.
+dotnet_diagnostic.GE0003.severity = error
+
+# GE0004: команды не должны обращаться к статическому GameIoC (DIP).
+dotnet_diagnostic.GE0004.severity = error
+
+# Тестовые и демонстрационные проекты правилами ядра не ограничены:
+# они существуют ровно для того, чтобы показывать конкретные игры.
+[tests/**/*.cs]
+dotnet_diagnostic.GE0001.severity = none
+dotnet_diagnostic.GE0002.severity = none
+dotnet_diagnostic.GE0003.severity = none
+dotnet_diagnostic.GE0004.severity = none
+
+[src/GameEngine.Demo/**/*.cs]
+dotnet_diagnostic.GE0001.severity = none
+dotnet_diagnostic.GE0002.severity = none
+dotnet_diagnostic.GE0004.severity = none
+
+[src/GameEngine.Http/**/*.cs]
+dotnet_diagnostic.GE0001.severity = none
+dotnet_diagnostic.GE0002.severity = none
+dotnet_diagnostic.GE0004.severity = none
