@@ -24,6 +24,44 @@ internal enum WorkerStopReason
     Immediate = 3
 }
 
+/// <summary>Операции жизненного цикла сервера.</summary>
+internal enum ServerOperation
+{
+    Start = 0,
+    SoftStop = 1,
+    Pause = 2,
+    Resume = 3
+}
+
+/// <summary>
+/// Таблица переходов состояний сервера: вместо россыпи if-проверок в каждом
+/// методе — единая карта «операция → допустимые исходные состояния → цель».
+/// Добавление нового состояния означает изменение одной таблицы, а не пяти методов.
+/// </summary>
+internal static class ServerStateMachine
+{
+    public static readonly IReadOnlyDictionary<ServerOperation, ServerState[]> AllowedFrom =
+        new Dictionary<ServerOperation, ServerState[]>
+        {
+            [ServerOperation.Start] = [ServerState.Starting, ServerState.Stopped, ServerState.Paused],
+            [ServerOperation.SoftStop] = [ServerState.Running, ServerState.Pausing],
+            [ServerOperation.Pause] = [ServerState.Running],
+            [ServerOperation.Resume] = [ServerState.Paused],
+        };
+
+    public static readonly IReadOnlyDictionary<ServerOperation, ServerState> TargetState =
+        new Dictionary<ServerOperation, ServerState>
+        {
+            [ServerOperation.Start] = ServerState.Running,
+            [ServerOperation.SoftStop] = ServerState.SoftStopping,
+            [ServerOperation.Pause] = ServerState.Pausing,
+            [ServerOperation.Resume] = ServerState.Running,
+        };
+
+    public static bool CanTransition(ServerOperation operation, ServerState current) =>
+        AllowedFrom[operation].Contains(current);
+}
+
 /// <summary>
 /// Многопоточный сервер игр: N воркеров-потоков, каждый обслуживает назначенные
 /// ему игры-акторы. Игра всегда исполняется на одном потоке (thread-local scope
@@ -75,6 +113,23 @@ public sealed class GameServer
 
     public IGameRouter Router => _router;
 
+    /// <summary>
+    /// Проверяет допустимость операции в текущем состоянии по таблице переходов
+    /// и переводит сервер в целевое состояние под блокировкой.
+    /// </summary>
+    private void TransitionOrThrow(ServerOperation operation)
+    {
+        lock (_stateSync)
+        {
+            if (!ServerStateMachine.CanTransition(operation, _state))
+            {
+                throw new InvalidOperationException($"Cannot {operation.ToString().ToLowerInvariant()} server in state {_state}.");
+            }
+
+            _state = ServerStateMachine.TargetState[operation];
+        }
+    }
+
     public IReadOnlyCollection<string> GameIds => _games.Keys.ToArray();
 
     public int GameCount => _games.Count;
@@ -82,15 +137,7 @@ public sealed class GameServer
     /// <summary>Запускает воркеры и переводит сервер в Running.</summary>
     public void Start()
     {
-        lock (_stateSync)
-        {
-            if (_state is not (ServerState.Starting or ServerState.Stopped or ServerState.Paused))
-            {
-                throw new InvalidOperationException($"Cannot start server in state {_state}.");
-            }
-
-            _state = ServerState.Running;
-        }
+        TransitionOrThrow(ServerOperation.Start);
 
         foreach (var worker in _workers.Values)
         {
@@ -126,15 +173,7 @@ public sealed class GameServer
     /// <summary>Мягкий stop: воркеры дорабатывают назначенные игры до опустошения очередей.</summary>
     public void SoftStop()
     {
-        lock (_stateSync)
-        {
-            if (_state is not (ServerState.Running or ServerState.Pausing))
-            {
-                throw new InvalidOperationException($"Cannot soft-stop server in state {_state}.");
-            }
-
-            _state = ServerState.SoftStopping;
-        }
+        TransitionOrThrow(ServerOperation.SoftStop);
 
         foreach (var game in _games.Values)
         {
@@ -190,15 +229,7 @@ public sealed class GameServer
     /// </summary>
     public void Pause()
     {
-        lock (_stateSync)
-        {
-            if (_state != ServerState.Running)
-            {
-                throw new InvalidOperationException($"Cannot pause server in state {_state}.");
-            }
-
-            _state = ServerState.Pausing;
-        }
+        TransitionOrThrow(ServerOperation.Pause);
 
         // Сначала игры уходят в Paused: воркер видит не-Running игры и
         // завершается на следующем проходе, поэтому Join не ждёт таймаута.
@@ -228,15 +259,7 @@ public sealed class GameServer
 
     public void Resume()
     {
-        lock (_stateSync)
-        {
-            if (_state != ServerState.Paused)
-            {
-                throw new InvalidOperationException($"Cannot resume server in state {_state}.");
-            }
-
-            _state = ServerState.Running;
-        }
+        TransitionOrThrow(ServerOperation.Resume);
 
         foreach (var game in _games.Values)
         {

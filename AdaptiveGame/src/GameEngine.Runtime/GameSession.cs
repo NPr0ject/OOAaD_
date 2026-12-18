@@ -20,6 +20,14 @@ public sealed class GameSession
     private bool _initialized;
     private bool _softStopRequested;
 
+    // Стратегия реакции на решение обработчика исключений: вместо цепочки if
+    // по значениям ExceptionHandlingAction — словарь action → обработчик.
+    private static readonly IReadOnlyDictionary<ExceptionHandlingAction, Func<GameSession, CommandEnvelope, Exception, TickResult>> FailureActions =
+        new Dictionary<ExceptionHandlingAction, Func<GameSession, CommandEnvelope, Exception, TickResult>>
+        {
+            [ExceptionHandlingAction.LogAndDrop] = (session, envelope, exception) => session.LogAndDrop(envelope, exception),
+        };
+
     public GameSession(
         GameDefinition definition,
         IGameWorld world,
@@ -297,25 +305,17 @@ public sealed class GameSession
                     new FailedCommandView(envelope.CommandKey), exception, attempt)
                     ?? ExceptionHandlingAction.Escalate;
 
+                // Retry продолжает цикл, известные действия dispatch'атся по
+                // таблице, всё остальное (Escalate) пробрасывается наверх.
                 if (decision == ExceptionHandlingAction.Retry)
                 {
                     attempt++;
                     continue;
                 }
 
-                if (decision == ExceptionHandlingAction.LogAndDrop)
+                if (FailureActions.TryGetValue(decision, out var action))
                 {
-                    Metrics.OnCommandFailed();
-                    Metrics.SetStatus(World.Status);
-                    Events.Publish(new GameEvent(
-                        "CommandFailed",
-                        $"Command '{envelope.CommandKey}' failed: {exception.Message}",
-                        new Dictionary<string, object?>
-                        {
-                            ["command"] = envelope.CommandKey,
-                            ["sequence"] = envelope.Sequence
-                        }));
-                    return new TickResult(CommandExecuted: true, envelope, exception);
+                    return action(this, envelope, exception);
                 }
 
                 throw;
@@ -386,6 +386,22 @@ public sealed class GameSession
     {
         Metrics.SetStatus(World.Status);
         Metrics.SetQueueCount(_queue.Count);
+    }
+
+    /// <summary>«Записать в журнал и продолжить»: сбой фиксируется, исполнение игры не прерывается.</summary>
+    private TickResult LogAndDrop(CommandEnvelope envelope, Exception exception)
+    {
+        Metrics.OnCommandFailed();
+        Metrics.SetStatus(World.Status);
+        Events.Publish(new GameEvent(
+            "CommandFailed",
+            $"Command '{envelope.CommandKey}' failed: {exception.Message}",
+            new Dictionary<string, object?>
+            {
+                ["command"] = envelope.CommandKey,
+                ["sequence"] = envelope.Sequence
+            }));
+        return new TickResult(CommandExecuted: true, envelope, exception);
     }
 
     /// <summary>
