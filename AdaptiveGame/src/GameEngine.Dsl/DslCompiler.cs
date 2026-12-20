@@ -17,15 +17,24 @@ public sealed class DslCompiler
         _policies = policies ?? throw new ArgumentNullException(nameof(policies));
     }
 
-    public CompiledGame Compile(string source)
+    public CompiledGame Compile(string source) => Compile(source, null);
+
+    public CompiledGame Compile(string source, LeagueRules? league)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(source);
 
         var tokens = new DslLexer(source).Tokenize();
         var game = new DslParser(tokens).Parse();
-        Validate(game);
+        EnsureUnique(game.Capabilities.Select(c => c.Key), "capability", line: 0);
+        if (league is not null)
+        {
+            game = league.Apply(game);
+        }
+
+        Validate(game, league);
+        var fingerprintInput = league is null ? source : league.FingerprintInput + "\n" + source;
         var behaviorFingerprint = Convert.ToHexString(
-            SHA256.HashData(Encoding.UTF8.GetBytes(source)));
+            SHA256.HashData(Encoding.UTF8.GetBytes(fingerprintInput)));
         return CompileValidated(game, behaviorFingerprint);
     }
 
@@ -56,13 +65,12 @@ public sealed class DslCompiler
         }
     }
 
-    private static void Validate(DslGame game)
+    private static void Validate(DslGame game, LeagueRules? league)
     {
         EnsureUnique(game.Teams, "team", line: 0);
         EnsureUnique(game.Interfaces.Select(i => i.Name), "interface", line: 0);
         EnsureUnique(game.Objects.Select(o => o.Name), "object", line: 0);
         EnsureUnique(game.Commands.Select(c => c.Name), "command", line: 0);
-        EnsureUnique(game.Capabilities.Select(c => c.Key), "capability", line: 0);
         EnsureUnique(game.InitialObjects.Select(o => o.Id), "initial object", line: 0);
 
         var interfaces = game.Interfaces.ToDictionary(i => i.Name, StringComparer.Ordinal);
@@ -128,7 +136,7 @@ public sealed class DslCompiler
             }
         }
 
-        DslCallValidator.Validate(game, commands, objects, interfaces);
+        DslCallValidator.Validate(game, commands, objects, interfaces, league?.Denied);
 
         // Property assignment validation for the common `object.Property = ...` case.
         foreach (var command in game.Commands)
@@ -228,7 +236,17 @@ public sealed class DslCompiler
                 ParameterNames: capability.PolicyTarget is null
                     ? commands[capability.CommandName].Parameters.Select(parameter => parameter.Name).ToArray()
                     : new[] { "objectId" }))
-            .ToArray();
+            .GroupBy(c => c.Key, StringComparer.Ordinal)
+            .Select(group =>
+            {
+                var first = group.First();
+                if (group.Any(c => !c.ParameterNames!.SequenceEqual(first.ParameterNames!)))
+                {
+                    throw new DslValidationException($"Override '{group.Key}' must preserve parameter names.");
+                }
+
+                return first;
+            }).ToArray();
 
         var definition = new GameDefinition(
             game.Name,
