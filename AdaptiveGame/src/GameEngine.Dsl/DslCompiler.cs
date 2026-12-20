@@ -32,7 +32,7 @@ public sealed class DslCompiler
     public CompiledGame CompileFile(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        return Compile(File.ReadAllText(path));
+        return CompileDocument(File.ReadAllText(path), path);
     }
 
     public async Task<CompiledGame> CompileFileAsync(
@@ -41,7 +41,19 @@ public sealed class DslCompiler
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         var source = await File.ReadAllTextAsync(path, cancellationToken);
-        return Compile(source);
+        return CompileDocument(source, path);
+    }
+
+    private CompiledGame CompileDocument(string source, string path)
+    {
+        try
+        {
+            return Compile(source);
+        }
+        catch (DslValidationException error)
+        {
+            throw new DslValidationException(path, error);
+        }
     }
 
     private static void Validate(DslGame game)
@@ -80,11 +92,6 @@ public sealed class DslCompiler
             }
         }
 
-        foreach (var command in game.Commands)
-        {
-            ValidateStatements(command.Body, commands, objects, command.Line);
-        }
-
         foreach (var capability in game.Capabilities)
         {
             if (capability.PolicyTarget is { } target)
@@ -121,13 +128,15 @@ public sealed class DslCompiler
             }
         }
 
+        DslCallValidator.Validate(game, commands, objects, interfaces);
+
         // Property assignment validation for the common `object.Property = ...` case.
         foreach (var command in game.Commands)
         {
             var parameters = command.Parameters
                 .ToDictionary(p => p.Name, p => p.TypeName, StringComparer.Ordinal);
 
-            foreach (var assignment in EnumerateAssignments(command.Body))
+            foreach (var assignment in Flatten(command.Body).OfType<DslAssignmentStatement>())
             {
                 if (assignment.Target is not DslMemberAccess memberAccess ||
                     memberAccess.Target is not DslIdentifier root)
@@ -151,50 +160,17 @@ public sealed class DslCompiler
         }
     }
 
-    private static void ValidateStatements(
-        IReadOnlyList<DslStatement> statements,
-        IReadOnlyDictionary<string, DslCommandDefinition> commands,
-        IReadOnlyDictionary<string, DslObject> objects,
-        int line)
+    internal static IEnumerable<DslStatement> Flatten(IReadOnlyList<DslStatement> statements)
     {
         foreach (var statement in statements)
         {
-            switch (statement)
+            yield return statement;
+            if (statement is DslIfStatement conditional)
             {
-                case DslCallStatement call when !commands.ContainsKey(call.Name):
-                    throw new DslValidationException(
-                        $"Unknown command '{call.Name}'.",
-                        call.Line);
-                case DslSpawnStatement spawn when !objects.ContainsKey(spawn.TypeName):
-                    throw new DslValidationException(
-                        $"Spawned object '{spawn.Id}' has unknown type '{spawn.TypeName}'.",
-                        spawn.Line);
-                case DslIfStatement conditional:
-                    ValidateStatements(conditional.Then, commands, objects, line);
-                    ValidateStatements(conditional.Else, commands, objects, line);
-                    break;
-            }
-        }
-    }
-
-    private static IEnumerable<DslAssignmentStatement> EnumerateAssignments(
-        IReadOnlyList<DslStatement> statements)
-    {
-        foreach (var statement in statements)
-        {
-            switch (statement)
-            {
-                case DslAssignmentStatement assignment:
-                    yield return assignment;
-                    break;
-                case DslIfStatement conditional:
-                    foreach (var nested in EnumerateAssignments(conditional.Then)
-                                 .Concat(EnumerateAssignments(conditional.Else)))
-                    {
-                        yield return nested;
-                    }
-
-                    break;
+                foreach (var nested in Flatten(conditional.Then).Concat(Flatten(conditional.Else)))
+                {
+                    yield return nested;
+                }
             }
         }
     }
