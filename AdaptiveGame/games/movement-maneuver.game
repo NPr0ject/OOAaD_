@@ -1,0 +1,27 @@
+game "maneuver"
+team Red
+object Unit {
+    team: Red
+    property Position: Vector2 = (0, 0)
+    property Velocity: Vector2 = (1, 0)
+}
+
+command Forward(u: Unit) {
+    u.Position = u.Position + u.Velocity
+}
+
+command TurnLeft(u: Unit) {
+    let v = u.Velocity
+    u.Velocity = (-v.y, v.x)
+}
+
+command Maneuver(u: Unit) {
+    Forward(u)
+    Forward(u)
+    TurnLeft(u)
+    Forward(u)
+}
+
+initial "red": Unit
+capability "Movement" = Maneuver
+capability "ReverseMotion" = "reverse.v1" on Unit
