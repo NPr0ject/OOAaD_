@@ -171,6 +171,7 @@ command <identifier>(<params>) {
 initial <string|identifier>: <object-type>
 
 capability <string> = <command-name>
+capability <string> = <policy-key-string> on <object-type>
 ```
 
 `<qualified-name>` — идентификатор, возможно составной: `Game.Ship`, `Domain.Enemy`.
@@ -387,7 +388,7 @@ check Distance(ship.Position, target) <= 3
 capability "Movement" = Movement
 ```
 
-Компилятор DSL создаёт в game scope регистрацию:
+Компилятор собирает фабрику, которую GameBuilder регистрирует в scope игры при старте.
 
 ```text
 "Movement" → CommandFactory(Movement)
@@ -396,13 +397,48 @@ capability "Movement" = Movement
 Правила:
 
 * ключ capability — строка;
-* имя команды — внутреннее имя DSL;
+* идентификатор справа от `=` обозначает внутреннюю команду DSL;
 * в одном game scope ключ уникален;
 * root scope может содержать реализацию по умолчанию;
 * game scope перекрывает root scope;
 * вызов `IoC.Resolve<ICommand>("Movement", obj)` не зависит от текста команды.
 
-Пример двух scope:
+### Действие из библиотеки политик
+
+Строка в кавычках справа от `=` выбирает политику из разрешённого набора.
+После `on` указывается конкретный тип объекта. Пример из
+[`movement-heading.game`](../games/movement-heading.game)
+
+```text
+object Unit {
+    property Position: Vector2 = (0, 0)
+    property Angle: Angle = turns(1, 4)
+    property Speed: Number = 4
+}
+initial "red": Unit
+capability "Movement" = "heading.v1" on Unit
+```
+
+`turns(k, n)` задаёт начальное значение свойства Angle в долях оборота.
+Числитель целый, знаменатель целый положительный. Это литерал для
+инициализации свойства. В выражениях тела команды такой функции нет.
+
+Demo и HTTP передают в DslCompiler таблицу MovementPolicies.Bindings, а в
+AdapterFactoryBuilder — сборку стратегий SpaceArena. Без явно переданной
+таблицы компилятор отклоняет внешние ключи. Имена CLR-типов из файла
+не загружаются. Версия политики входит в строковый ключ.
+
+| Ключ | Контракт | Входные свойства помимо Position |
+|---|---|---|
+| `heading.v1` | IShip | Angle, Speed |
+| `tracks.v1` | ITank | Direction, TrackSpeed |
+
+У этой формы capability один аргумент `objectId`. Фабрика проверяет исходные
+значения свойств при компиляции и создаёт при исполнении адаптер указанного
+контракта для MoveForwardCommand. Действие доступно через ключ в scope.
+Вложенные вызовы внутри команд DSL по-прежнему разрешают только команды DSL.
+
+### Пример двух scope
 
 ```text
 scope game:starships
