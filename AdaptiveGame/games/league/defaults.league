@@ -1,0 +1,4 @@
+game "League"
+interface Mobile { property Position: Vector2 }
+command Advance(u: Mobile) { u.Position = u.Position + (1, 0) }
+capability "Movement" = Advance

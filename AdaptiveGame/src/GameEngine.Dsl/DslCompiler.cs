@@ -17,15 +17,24 @@ public sealed class DslCompiler
         _policies = policies ?? throw new ArgumentNullException(nameof(policies));
     }
 
-    public CompiledGame Compile(string source)
+    public CompiledGame Compile(string source) => Compile(source, null);
+
+    public CompiledGame Compile(string source, LeagueRules? league)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(source);
 
         var tokens = new DslLexer(source).Tokenize();
         var game = new DslParser(tokens).Parse();
-        Validate(game);
+        EnsureUnique(game.Capabilities.Select(c => c.Key), "capability", line: 0);
+        if (league is not null)
+        {
+            game = league.Apply(game);
+        }
+
+        Validate(game, league);
+        var fingerprintInput = league is null ? source : league.FingerprintInput + "\n" + source;
         var behaviorFingerprint = Convert.ToHexString(
-            SHA256.HashData(Encoding.UTF8.GetBytes(source)));
+            SHA256.HashData(Encoding.UTF8.GetBytes(fingerprintInput)));
         return CompileValidated(game, behaviorFingerprint);
     }
 
@@ -56,13 +65,12 @@ public sealed class DslCompiler
         }
     }
 
-    private static void Validate(DslGame game)
+    private static void Validate(DslGame game, LeagueRules? league)
     {
         EnsureUnique(game.Teams, "team", line: 0);
         EnsureUnique(game.Interfaces.Select(i => i.Name), "interface", line: 0);
         EnsureUnique(game.Objects.Select(o => o.Name), "object", line: 0);
         EnsureUnique(game.Commands.Select(c => c.Name), "command", line: 0);
-        EnsureUnique(game.Capabilities.Select(c => c.Key), "capability", line: 0);
         EnsureUnique(game.InitialObjects.Select(o => o.Id), "initial object", line: 0);
 
         var interfaces = game.Interfaces.ToDictionary(i => i.Name, StringComparer.Ordinal);
@@ -128,7 +136,7 @@ public sealed class DslCompiler
             }
         }
 
-        DslCallValidator.Validate(game, commands, objects, interfaces);
+        DslCallValidator.Validate(game, commands, objects, interfaces, league?.Denied);
 
         // Property assignment validation for the common `object.Property = ...` case.
         foreach (var command in game.Commands)
@@ -212,7 +220,6 @@ public sealed class DslCompiler
     {
         var teams = game.Teams.Select(name => new TeamDefinition(name)).ToArray();
         var interfaces = game.Interfaces.ToDictionary(i => i.Name, StringComparer.Ordinal);
-        var objects = game.Objects.ToDictionary(o => o.Name, StringComparer.Ordinal);
         var commands = game.Commands.ToDictionary(c => c.Name, StringComparer.Ordinal);
 
         var objectTypes = game.Objects
@@ -228,7 +235,17 @@ public sealed class DslCompiler
                 ParameterNames: capability.PolicyTarget is null
                     ? commands[capability.CommandName].Parameters.Select(parameter => parameter.Name).ToArray()
                     : new[] { "objectId" }))
-            .ToArray();
+            .GroupBy(c => c.Key, StringComparer.Ordinal)
+            .Select(group =>
+            {
+                var first = group.First();
+                if (group.Any(c => !c.ParameterNames!.SequenceEqual(first.ParameterNames!)))
+                {
+                    throw new DslValidationException($"Override '{group.Key}' must preserve parameter names.");
+                }
+
+                return first;
+            }).ToArray();
 
         var definition = new GameDefinition(
             game.Name,
@@ -275,7 +292,7 @@ public sealed class DslCompiler
 
             var command = commands[capability.CommandName];
             var targetTypeName = command.Parameters[0].TypeName;
-            var targetTypes = ResolveTargetTypes(targetTypeName, objects, interfaces);
+            var targetTypes = ResolveTargetTypes(targetTypeName, game.Objects);
 
             CapabilityCommandFactory factory = new DslCapabilityFactory(
                 command,
@@ -327,25 +344,17 @@ public sealed class DslCompiler
         return new ObjectTypeDefinition(@object.Name, properties.Values.ToArray());
     }
 
-    private static IReadOnlyList<string> ResolveTargetTypes(
-        string typeName,
-        IReadOnlyDictionary<string, DslObject> objects,
-        IReadOnlyDictionary<string, DslInterface> interfaces)
+    internal static IReadOnlyList<string> ResolveTargetTypes(string typeName, IReadOnlyList<DslObject> objects)
     {
-        if (objects.ContainsKey(typeName))
+        if (objects.Any(@object => @object.Name == typeName))
         {
             return new[] { typeName };
         }
 
-        if (interfaces.ContainsKey(typeName))
-        {
-            return objects.Values
-                .Where(@object => @object.Implements.Contains(typeName, StringComparer.Ordinal))
-                .Select(@object => @object.Name)
-                .ToArray();
-        }
-
-        return Array.Empty<string>();
+        return objects
+            .Where(@object => @object.Implements.Contains(typeName, StringComparer.Ordinal))
+            .Select(@object => @object.Name)
+            .ToArray();
     }
 
     private static PropertyDefinition CompileProperty(DslProperty property)
