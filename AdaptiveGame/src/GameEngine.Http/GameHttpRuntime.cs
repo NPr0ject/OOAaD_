@@ -4,6 +4,7 @@ using GameEngine.Adapters;
 using GameEngine.Dsl;
 using GameEngine.Hosting;
 using GameEngine.IoC;
+using GameEngine.Policies.SpaceArena;
 using GameEngine.Runtime;
 using GameEngine.Serialization;
 
@@ -45,16 +46,17 @@ public sealed class GameHttpRuntime
         ArgumentException.ThrowIfNullOrWhiteSpace(source);
         _source = source;
 
-        var compiled = new DslCompiler().Compile(source);
-        var build = new GameBuilder(
-                gameId,
-                AdapterFactoryBuilder.Create(),
-                new InMemoryGameEventSink())
+        _host = new GameHost(BuildMatch(gameId));
+        _host.Session.Start();
+    }
+
+    private GameBuildResult BuildMatch(string gameId)
+    {
+        var compiled = new DslCompiler(MovementPolicies.Bindings).Compile(_source);
+        var adapters = AdapterFactoryBuilder.Create(typeof(MovementPolicies).Assembly);
+        return new GameBuilder(gameId, adapters, new InMemoryGameEventSink())
             .WithCompiledGame(compiled)
             .Build();
-
-        _host = new GameHost(build);
-        _host.Session.Start();
     }
 
     public GameSession Session => _host.Session;
@@ -79,13 +81,8 @@ public sealed class GameHttpRuntime
     /// </summary>
     public void Restart()
     {
-        var compiled = new DslCompiler().Compile(_source);
-        _host.Restart(() => new GameBuilder(
-                _host.Session.Definition.Id,
-                AdapterFactoryBuilder.Create(),
-                new InMemoryGameEventSink())
-            .WithCompiledGame(compiled)
-            .Build());
+        var gameId = _host.Session.Definition.Id;
+        _host.Restart(() => BuildMatch(gameId));
     }
 
     /// <summary>

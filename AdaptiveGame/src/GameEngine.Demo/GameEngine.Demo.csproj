@@ -5,6 +5,7 @@
     <ProjectReference Include="..\GameEngine.IoC\GameEngine.IoC.csproj" />
     <ProjectReference Include="..\GameEngine.Adapters\GameEngine.Adapters.csproj" />
     <ProjectReference Include="..\GameEngine.Commands\GameEngine.Commands.csproj" />
+    <ProjectReference Include="..\GameEngine.Policies.SpaceArena\GameEngine.Policies.SpaceArena.csproj" />
     <ProjectReference Include="..\GameEngine.Runtime\GameEngine.Runtime.csproj" />
     <ProjectReference Include="..\GameEngine.Hosting\GameEngine.Hosting.csproj" />
     <ProjectReference Include="..\GameEngine.Dsl\GameEngine.Dsl.csproj" />

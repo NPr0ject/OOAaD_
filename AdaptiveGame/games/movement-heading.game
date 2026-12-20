@@ -1,0 +1,12 @@
+game "heading"
+team Red
+
+object Unit {
+    team: Red
+    property Position: Vector2 = (0, 0)
+    property Angle: Angle = turns(1, 4)
+    property Speed: Number = 4
+}
+
+initial "red": Unit
+capability "Movement" = "heading.v1" on Unit

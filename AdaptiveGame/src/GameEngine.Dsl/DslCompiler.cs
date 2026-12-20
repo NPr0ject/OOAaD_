@@ -7,6 +7,16 @@ namespace GameEngine.Dsl;
 /// <summary>Compiles DSL source into a <see cref="CompiledGame"/>.</summary>
 public sealed class DslCompiler
 {
+    private readonly IReadOnlyDictionary<string, Func<ObjectTypeDefinition, CapabilityCommandFactory>> _policies;
+
+    public DslCompiler() : this(new Dictionary<string, Func<ObjectTypeDefinition, CapabilityCommandFactory>>()) { }
+
+    /// <summary>Only explicitly supplied policy keys can be used by a game file.</summary>
+    public DslCompiler(IReadOnlyDictionary<string, Func<ObjectTypeDefinition, CapabilityCommandFactory>> policies)
+    {
+        _policies = policies ?? throw new ArgumentNullException(nameof(policies));
+    }
+
     public CompiledGame Compile(string source)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(source);
@@ -77,6 +87,16 @@ public sealed class DslCompiler
 
         foreach (var capability in game.Capabilities)
         {
+            if (capability.PolicyTarget is { } target)
+            {
+                if (!objects.ContainsKey(target))
+                {
+                    throw new DslValidationException($"Unknown policy target '{target}'.", capability.Line);
+                }
+
+                continue;
+            }
+
             if (!commands.TryGetValue(capability.CommandName, out var command))
             {
                 throw new DslValidationException(
@@ -212,7 +232,7 @@ public sealed class DslCompiler
                    string.Equals(p.Name, propertyName, StringComparison.OrdinalIgnoreCase));
     }
 
-    private static CompiledGame CompileValidated(DslGame game, string behaviorFingerprint)
+    private CompiledGame CompileValidated(DslGame game, string behaviorFingerprint)
     {
         var teams = game.Teams.Select(name => new TeamDefinition(name)).ToArray();
         var interfaces = game.Interfaces.ToDictionary(i => i.Name, StringComparer.Ordinal);
@@ -229,9 +249,9 @@ public sealed class DslCompiler
         var capabilities = game.Capabilities
             .Select(capability => new CapabilityDefinition(
                 capability.Key,
-                ParameterNames: commands[capability.CommandName].Parameters
-                    .Select(parameter => parameter.Name)
-                    .ToArray()))
+                ParameterNames: capability.PolicyTarget is null
+                    ? commands[capability.CommandName].Parameters.Select(parameter => parameter.Name).ToArray()
+                    : new[] { "objectId" }))
             .ToArray();
 
         var definition = new GameDefinition(
@@ -255,6 +275,28 @@ public sealed class DslCompiler
 
         foreach (var capability in game.Capabilities)
         {
+            if (capability.PolicyTarget is { } target)
+            {
+                if (!_policies.TryGetValue(capability.CommandName, out var bind))
+                {
+                    throw new DslValidationException(
+                        $"Unknown policy '{capability.CommandName}' for '{target}'.", capability.Line);
+                }
+
+                try
+                {
+                    var binding = new ObjectPolicy(bind(objectTypesByName[target]));
+                    ((Dictionary<string, CapabilityCommandFactory>)objectCapabilities[target])[capability.Key] = binding.Create;
+                }
+                catch (ArgumentException error)
+                {
+                    throw new DslValidationException(
+                        $"Policy '{capability.CommandName}' on '{target}': {error.Message}", capability.Line);
+                }
+
+                continue;
+            }
+
             var command = commands[capability.CommandName];
             var targetTypeName = command.Parameters[0].TypeName;
             var targetTypes = ResolveTargetTypes(targetTypeName, objects, interfaces);
@@ -273,6 +315,15 @@ public sealed class DslCompiler
         return new CompiledGame(definition, commands, objectCapabilities, behaviorFingerprint);
     }
 
+    // Builder reads parameter names from the delegate target, just as for DslCapabilityFactory.
+    private sealed class ObjectPolicy(CapabilityCommandFactory factory) : ICapabilityParameterDeclaration
+    {
+        public IReadOnlyList<string> ParameterNames { get; } = new[] { "objectId" };
+
+        public ICommand Create(GameCommandContext context, IGameItem item, object[] arguments) =>
+            factory(context, item, arguments);
+    }
+
     private static ObjectTypeDefinition CompileObjectType(
         DslObject @object,
         IReadOnlyDictionary<string, DslInterface> interfaces)
@@ -283,17 +334,13 @@ public sealed class DslCompiler
         {
             foreach (var property in interfaces[interfaceName].Properties)
             {
-                properties[property.Name] = new PropertyDefinition(
-                    property.Name,
-                    EvaluateConstant(property.DefaultValue));
+                properties[property.Name] = CompileProperty(property);
             }
         }
 
         foreach (var property in @object.Properties)
         {
-            properties[property.Name] = new PropertyDefinition(
-                property.Name,
-                EvaluateConstant(property.DefaultValue));
+            properties[property.Name] = CompileProperty(property);
         }
 
         if (!string.IsNullOrWhiteSpace(@object.Team))
@@ -325,6 +372,21 @@ public sealed class DslCompiler
         return Array.Empty<string>();
     }
 
+    private static PropertyDefinition CompileProperty(DslProperty property)
+    {
+        if (property.DefaultValue is DslCallExpression { Name: "turns" } call)
+        {
+            if (property.TypeName != "Angle")
+            {
+                throw new DslValidationException($"Property '{property.Name}' requires type Angle for turns().", property.Line);
+            }
+
+            return new PropertyDefinition(property.Name, ParseTurns(call));
+        }
+
+        return new PropertyDefinition(property.Name, EvaluateConstant(property.DefaultValue));
+    }
+
     private static object? EvaluateConstant(DslExpression? expression)
     {
         return expression switch
@@ -341,6 +403,20 @@ public sealed class DslCompiler
                 ToConstantNumber(EvaluateConstant(unary.Operand)),
             _ => null
         };
+    }
+
+    private static Angle ParseTurns(DslCallExpression call)
+    {
+        if (call.Arguments.Count != 2 ||
+            EvaluateConstant(call.Arguments[0]) is not double numerator ||
+            EvaluateConstant(call.Arguments[1]) is not double denominator ||
+            numerator is <= int.MinValue or > int.MaxValue || numerator != Math.Truncate(numerator) ||
+            denominator is < 1 or > int.MaxValue || denominator != Math.Truncate(denominator))
+        {
+            throw new DslValidationException("Expected turns(integer, positive integer).", call.Line);
+        }
+
+        return new Angle((int)numerator, (int)denominator);
     }
 
     private static double ToConstantNumber(object? value) =>
