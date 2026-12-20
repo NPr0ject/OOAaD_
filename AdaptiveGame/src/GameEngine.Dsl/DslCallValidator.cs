@@ -3,7 +3,9 @@ namespace GameEngine.Dsl;
 /// <summary>Проверяет вызовы команд до создания фабрик и игрового scope.</summary>
 internal static class DslCallValidator
 {
-    private sealed record Frame(string Name, DslCallStatement[] Calls, Dictionary<string, string> ParameterTypes)
+    private sealed record CallSite(DslCallStatement Statement, string? FirstArgumentType);
+
+    private sealed record Frame(string Name, IReadOnlyList<CallSite> Calls)
     {
         public int Index { get; set; }
     }
@@ -20,30 +22,12 @@ internal static class DslCallValidator
 
         void Enter(DslCommandDefinition command)
         {
-            var calls = new List<DslCallStatement>();
+            var calls = new List<CallSite>();
             var types = command.Parameters.ToDictionary(p => p.Name, p => p.TypeName, StringComparer.Ordinal);
-            foreach (var statement in DslCompiler.Flatten(command.Body))
-            {
-                switch (statement)
-                {
-                    case DslSpawnStatement spawn when !objects.ContainsKey(spawn.TypeName):
-                        throw new DslValidationException(
-                            $"Spawned object '{spawn.Id}' has unknown type '{spawn.TypeName}'.", spawn.Line);
-                    case DslCallStatement call:
-                        calls.Add(call);
-                        break;
-                    // Переприсвоенное имя больше не обязано обозначать исходный параметр.
-                    case DslLetStatement local:
-                        types.Remove(local.Name);
-                        break;
-                    case DslAssignmentStatement { Target: DslIdentifier id }:
-                        types.Remove(id.Name);
-                        break;
-                }
-            }
+            CollectCalls(command.Body, types, calls, objects);
 
             active.Add(command.Name);
-            path.Push(new Frame(command.Name, calls.ToArray(), types));
+            path.Push(new Frame(command.Name, calls));
         }
 
         // Сначала проверяем публичные входы, чтобы цепочка не зависела от порядка объявлений.
@@ -59,7 +43,7 @@ internal static class DslCallValidator
             Enter(root);
             while (path.TryPeek(out var frame))
             {
-                if (frame.Index == frame.Calls.Length)
+                if (frame.Index == frame.Calls.Count)
                 {
                     path.Pop();
                     active.Remove(frame.Name);
@@ -67,7 +51,7 @@ internal static class DslCallValidator
                     continue;
                 }
 
-                var call = frame.Calls[frame.Index++];
+                var (call, firstArgumentType) = frame.Calls[frame.Index++];
                 DslValidationException Error(string reason)
                 {
                     var chain = path.Reverse().Select(step => step.Name).Append(call.Name);
@@ -88,7 +72,7 @@ internal static class DslCallValidator
 
                 if (call.Arguments.FirstOrDefault() is DslIdentifier argument &&
                     callee.Parameters.FirstOrDefault() is { } parameter &&
-                    frame.ParameterTypes.TryGetValue(argument.Name, out var actual) &&
+                    firstArgumentType is { } actual &&
                     objects.TryGetValue(actual, out var type) &&
                     (objects.ContainsKey(parameter.TypeName) || interfaces.ContainsKey(parameter.TypeName)) &&
                     actual != parameter.TypeName && !type.Implements.Contains(parameter.TypeName))
@@ -100,6 +84,46 @@ internal static class DslCallValidator
                 {
                     Enter(callee);
                 }
+            }
+        }
+    }
+
+    private static void CollectCalls(
+        IReadOnlyList<DslStatement> statements,
+        Dictionary<string, string> types,
+        List<CallSite> calls,
+        IReadOnlyDictionary<string, DslObject> objects)
+    {
+        foreach (var statement in statements)
+        {
+            switch (statement)
+            {
+                case DslSpawnStatement spawn when !objects.ContainsKey(spawn.TypeName):
+                    throw new DslValidationException(
+                        $"Spawned object '{spawn.Id}' has unknown type '{spawn.TypeName}'.", spawn.Line);
+                case DslCallStatement call:
+                    var type = call.Arguments.FirstOrDefault() is DslIdentifier argument
+                        ? types.GetValueOrDefault(argument.Name)
+                        : null;
+                    calls.Add(new CallSite(call, type));
+                    break;
+                case DslLetStatement local:
+                    types.Remove(local.Name);
+                    break;
+                case DslAssignmentStatement { Target: DslIdentifier id }:
+                    types.Remove(id.Name);
+                    break;
+                case DslIfStatement conditional:
+                    var thenTypes = new Dictionary<string, string>(types, types.Comparer);
+                    CollectCalls(conditional.Then, thenTypes, calls, objects);
+                    CollectCalls(conditional.Else, types, calls, objects);
+                    // После условия тип параметра известен, только если его имя сохранилось в обеих ветвях.
+                    foreach (var name in types.Keys.Except(thenTypes.Keys, types.Comparer).ToArray())
+                    {
+                        types.Remove(name);
+                    }
+
+                    break;
             }
         }
     }

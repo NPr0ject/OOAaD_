@@ -160,7 +160,7 @@ public sealed class DslCompiler
         }
     }
 
-    internal static IEnumerable<DslStatement> Flatten(IReadOnlyList<DslStatement> statements)
+    private static IEnumerable<DslStatement> Flatten(IReadOnlyList<DslStatement> statements)
     {
         foreach (var statement in statements)
         {

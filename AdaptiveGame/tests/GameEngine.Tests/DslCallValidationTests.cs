@@ -67,6 +67,42 @@ public sealed class DslCallValidationTests
         Assert.Contains("Expected 'Other', got 'Unit'", error.Message);
     }
 
+    [Theory]
+    [InlineData("Wrong(u) let u = \"other\"")]
+    [InlineData("Wrong(u) u = \"other\"")]
+    [InlineData("if true { Wrong(u) } else { let u = \"other\" }")]
+    [InlineData("if true { let u = \"other\" } else { Wrong(u) }")]
+    [InlineData("if true { Wrong(u) u = \"other\" }")]
+    public void Later_or_sibling_reassignment_does_not_hide_an_incompatible_call(string body)
+    {
+        var error = Assert.Throws<DslValidationException>(() => CompileWithReassignment(body));
+        Assert.Equal(5, error.Line);
+        Assert.Contains("Entry -> Wrong", error.Message);
+        Assert.Contains("Expected 'Other', got 'Unit'", error.Message);
+    }
+
+    [Theory]
+    [InlineData("let u = \"other\" Wrong(u)")]
+    [InlineData("u = \"other\" Wrong(u)")]
+    [InlineData("if true { let u = \"other\" Wrong(u) }")]
+    [InlineData("if true { u = \"other\" } Wrong(u)")]
+    [InlineData("if false { return } else { u = \"other\" } Wrong(u)")]
+    public void Possible_earlier_reassignment_prevents_using_the_original_parameter_type(string body)
+    {
+        CompileWithReassignment(body);
+    }
+
+    private static void CompileWithReassignment(string body) => new DslCompiler().Compile($$"""
+        game "Reassignment"
+        object Unit {}
+        object Other {}
+        command Wrong(u: Other) { return }
+        command Entry(u: Unit) { {{body}} }
+        capability "Movement" = Entry
+        initial "unit": Unit
+        initial "other": Other
+        """);
+
     [Fact]
     public void Shared_private_helper_is_valid_and_failed_compile_does_not_change_live_match()
     {
