@@ -11,11 +11,11 @@ public sealed class DslParser
         {
             new DeclarationRule("game", p => p.ParseGameName()),
             new DeclarationRule("team", p => p.ParseTeam()),
-            new DeclarationRule("interface", p => p.ParseInterface()),
-            new DeclarationRule("object", p => p.ParseObject()),
-            new DeclarationRule("command", p => p.ParseCommandDefinition()),
-            new DeclarationRule("capability", p => p.ParseCapability()),
-            new DeclarationRule("initial", p => p.ParseInitialObject()),
+            new DeclarationRule("interface", p => p._interfaces.Add(p.ParseInterface())),
+            new DeclarationRule("object", p => p._objects.Add(p.ParseObject())),
+            new DeclarationRule("command", p => p._commands.Add(p.ParseCommandDefinition())),
+            new DeclarationRule("capability", p => p._capabilities.Add(p.ParseCapability())),
+            new DeclarationRule("initial", p => p._initialObjects.Add(p.ParseInitialObject())),
         };
 
     private sealed record StatementRule(string Keyword, Func<DslParser, int, DslStatement> Parse);
