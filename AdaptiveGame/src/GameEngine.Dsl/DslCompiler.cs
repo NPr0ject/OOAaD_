@@ -220,7 +220,6 @@ public sealed class DslCompiler
     {
         var teams = game.Teams.Select(name => new TeamDefinition(name)).ToArray();
         var interfaces = game.Interfaces.ToDictionary(i => i.Name, StringComparer.Ordinal);
-        var objects = game.Objects.ToDictionary(o => o.Name, StringComparer.Ordinal);
         var commands = game.Commands.ToDictionary(c => c.Name, StringComparer.Ordinal);
 
         var objectTypes = game.Objects
@@ -293,7 +292,7 @@ public sealed class DslCompiler
 
             var command = commands[capability.CommandName];
             var targetTypeName = command.Parameters[0].TypeName;
-            var targetTypes = ResolveTargetTypes(targetTypeName, objects, interfaces);
+            var targetTypes = ResolveTargetTypes(targetTypeName, game.Objects);
 
             CapabilityCommandFactory factory = new DslCapabilityFactory(
                 command,
@@ -345,25 +344,17 @@ public sealed class DslCompiler
         return new ObjectTypeDefinition(@object.Name, properties.Values.ToArray());
     }
 
-    private static IReadOnlyList<string> ResolveTargetTypes(
-        string typeName,
-        IReadOnlyDictionary<string, DslObject> objects,
-        IReadOnlyDictionary<string, DslInterface> interfaces)
+    internal static IReadOnlyList<string> ResolveTargetTypes(string typeName, IReadOnlyList<DslObject> objects)
     {
-        if (objects.ContainsKey(typeName))
+        if (objects.Any(@object => @object.Name == typeName))
         {
             return new[] { typeName };
         }
 
-        if (interfaces.ContainsKey(typeName))
-        {
-            return objects.Values
-                .Where(@object => @object.Implements.Contains(typeName, StringComparer.Ordinal))
-                .Select(@object => @object.Name)
-                .ToArray();
-        }
-
-        return Array.Empty<string>();
+        return objects
+            .Where(@object => @object.Implements.Contains(typeName, StringComparer.Ordinal))
+            .Select(@object => @object.Name)
+            .ToArray();
     }
 
     private static PropertyDefinition CompileProperty(DslProperty property)

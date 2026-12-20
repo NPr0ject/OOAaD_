@@ -60,13 +60,16 @@ public sealed class LeagueRules
                     commands.FirstOrDefault(c => c.Name == capability.CommandName)?.Parameters.FirstOrDefault()?.TypeName;
                 var inheritedType = Target(parent);
                 var localType = Target(action);
-                var extra = match.Objects.FirstOrDefault(o =>
-                    (o.Name == localType || o.Implements.Contains(localType)) &&
-                    o.Name != inheritedType && !o.Implements.Contains(inheritedType));
-                if (extra is not null && inheritedType is not null)
+                if (inheritedType is not null && localType is not null)
                 {
-                    throw new DslValidationException(
-                        $"League does not allow '{action.Key}' for '{extra.Name}'.", action.Line);
+                    var inheritedTargets = DslCompiler.ResolveTargetTypes(inheritedType, match.Objects);
+                    var localTargets = DslCompiler.ResolveTargetTypes(localType, match.Objects);
+                    var extra = localTargets.Except(inheritedTargets, StringComparer.Ordinal).FirstOrDefault();
+                    if (extra is not null)
+                    {
+                        throw new DslValidationException(
+                            $"League does not allow '{action.Key}' for '{extra}'.", action.Line);
+                    }
                 }
             }
         }

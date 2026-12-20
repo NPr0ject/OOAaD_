@@ -120,6 +120,29 @@ public sealed class LeagueTests
     }
 
     [Fact]
+    public void Concrete_target_takes_precedence_over_a_same_named_interface()
+    {
+        var defaults = Defaults.Replace("Mobile", "A");
+        var match = Match.Replace("object A implements Mobile", "object A").Replace("implements Mobile", "implements A") + """
+            command Other(u: B) { u.X = 42 }
+            capability "Movement" = Other
+            """;
+
+        GameBuildResult StartWithExtensions(bool allowExtensions) =>
+            new MatchLeague(new LeagueRules(defaults, allowExtensions: allowExtensions))
+                .StartMatch(new DslCompiler(), match, AdapterFactoryBuilder.Create(), new InMemoryGameEventSink());
+
+        var error = Assert.Throws<DslValidationException>(() => StartWithExtensions(false));
+        Assert.Contains("League does not allow 'Movement' for 'B'", error.Message);
+
+        var game = StartWithExtensions(true);
+        Assert.Null(Run(game, "a").Error);
+        Assert.Null(Run(game, "b").Error);
+        Assert.Equal(1d, game.World.Find("a")!.Properties["X"]);
+        Assert.Equal(42d, game.World.Find("b")!.Properties["X"]);
+    }
+
+    [Fact]
     public void Changed_league_behavior_changes_the_match_hash()
     {
         var first = Start(new MatchLeague(new LeagueRules(Defaults)));
