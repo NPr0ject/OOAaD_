@@ -11,6 +11,30 @@ namespace GameEngine.Tests;
 public sealed class DslTests
 {
     [Fact]
+    public void Parser_preserves_all_top_level_declarations()
+    {
+        const string source = """
+            game "Sample"
+            team Red
+            interface IPoint { property X: Number }
+            object Point implements IPoint { team: Red property X: Number = 0 }
+            command Shift(p: Point) { p.X = p.X + 1 }
+            capability "Step" = Shift
+            initial "p1": Point
+            """;
+
+        var game = new DslParser(new DslLexer(source).Tokenize()).Parse();
+
+        Assert.Equal("Sample", game.Name);
+        Assert.Equal("Red", Assert.Single(game.Teams));
+        Assert.Equal("IPoint", Assert.Single(game.Interfaces).Name);
+        Assert.Equal("Point", Assert.Single(game.Objects).Name);
+        Assert.Equal("Shift", Assert.Single(game.Commands).Name);
+        Assert.Equal("Step", Assert.Single(game.Capabilities).Key);
+        Assert.Equal("p1", Assert.Single(game.InitialObjects).Id);
+    }
+
+    [Fact]
     public void Ship_dsl_compiles_and_moves_with_fuel_check()
     {
         const string source = """
