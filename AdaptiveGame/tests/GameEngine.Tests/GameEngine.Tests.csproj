@@ -51,4 +51,8 @@
     </Reference>
   </ItemGroup>
 
+  <ItemGroup>
+    <None Include="../../games/movement-*.game" Link="games/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>
