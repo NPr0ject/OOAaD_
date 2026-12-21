@@ -25,6 +25,7 @@ public sealed class MatchLeague
         var game = compiler.Compile(source, rules);
         return new GameBuilder(game.Definition.Id, adapters, events, parentScope: _scope)
             .WithCompiledGame(game)
+            .WithAtomicSteps()
             .BuildAndStart();
     }
 }
