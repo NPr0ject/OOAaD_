@@ -1,10 +1,15 @@
 namespace GameEngine.Server;
 
 public sealed record LobbyPair(long Id, string RulesHash, string First, string Second);
-public sealed record LobbyInvitation(long LobbyId, bool Accepted, bool Ready);
+public sealed record LobbyInvitation(long LobbyId, bool Accepted, bool Ready)
+{
+    public string? MatchId { get; init; }
+}
+
+public sealed class LobbyStartException(Exception cause) : Exception("Match could not be started.", cause);
 
 /// <summary>Одна заявка на игрока. Номер фиксирует порядок входа в пределах процесса.</summary>
-public sealed class MatchmakingQueue(string? defaultRulesHash = null)
+public sealed class MatchmakingQueue(string? defaultRulesHash = null, Func<LobbyPair, string>? start = null)
 {
     private sealed record Ticket(long Number, string AccountId, string? RulesHash)
     {
@@ -13,7 +18,7 @@ public sealed class MatchmakingQueue(string? defaultRulesHash = null)
     }
 
     private readonly Dictionary<string, Ticket> _tickets = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, long> _ready = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, LobbyInvitation> _ready = new(StringComparer.Ordinal);
     private long _lastIssued;
     private long _lastLobby;
 
@@ -34,9 +39,9 @@ public sealed class MatchmakingQueue(string? defaultRulesHash = null)
     {
         lock (_tickets)
         {
-            if (_ready.TryGetValue(accountId, out var id))
+            if (_ready.TryGetValue(accountId, out var ready))
             {
-                return new LobbyInvitation(id, true, true);
+                return ready;
             }
             return _tickets.TryGetValue(accountId, out var ticket) && ticket.Lobby is { } lobby
                 ? new LobbyInvitation(lobby.Id, ticket.Accepted, false)
@@ -101,9 +106,21 @@ public sealed class MatchmakingQueue(string? defaultRulesHash = null)
             {
                 return null;
             }
+            // Локальный запуск сериализован с повтором согласия и выходом.
+            // До успешной регистрации матча обе заявки остаются зарезервированы.
+            LobbyInvitation ready;
+            try
+            {
+                ready = new LobbyInvitation(lobby.Id, true, true) { MatchId = start?.Invoke(lobby) };
+            }
+            catch (Exception error)
+            {
+                ticket.Accepted = false;
+                throw new LobbyStartException(error);
+            }
             _tickets.Remove(lobby.First);
             _tickets.Remove(lobby.Second);
-            _ready[lobby.First] = _ready[lobby.Second] = lobby.Id;
+            _ready[lobby.First] = _ready[lobby.Second] = ready;
             return lobby;
         }
     }

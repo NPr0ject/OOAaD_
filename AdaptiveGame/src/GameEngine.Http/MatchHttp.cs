@@ -6,6 +6,7 @@ using GameEngine.Hosting;
 using GameEngine.Policies.SpaceArena;
 using GameEngine.Runtime;
 using GameEngine.Server;
+using Microsoft.AspNetCore.Identity;
 
 namespace GameEngine.Http;
 
@@ -58,8 +59,22 @@ public static class MatchHttp
         var builder = WebApplication.CreateBuilder(hostArgs.ToArray());
         ConfigureLocalBinding(builder);
         var primary = profiles[Path.GetFileNameWithoutExtension(files[0])];
-        builder.Services.AddSingleton(_ => new MatchmakingQueue(primary.RulesHash));
-        builder.Services.AddSingleton<IMatchEndpoint>(_ => new MatchLifecycle(profiles.Values.Select(p => p.Create)));
+        builder.Services.AddSingleton(_ => new MatchLifecycle(profiles.Select(p =>
+            new Func<IGameEventSink, GameBuilder>(events => p.Value.Create(p.Key, events)))));
+        builder.Services.AddSingleton<IMatchEndpoint>(services => services.GetRequiredService<MatchLifecycle>());
+        builder.Services.AddSingleton(services =>
+        {
+            var matches = services.GetRequiredService<MatchLifecycle>();
+            return new MatchmakingQueue(primary.Definition.Hash, pair =>
+                matches.StartLobbyMatch(pair, primary.Definition.Hash, primary.Create, game =>
+                {
+                    var events = game.Session.Events;
+                    new SelectModeCommand(game.World, events, primary.Definition.Id).Execute();
+                    new DistributeTeamsCommand(game.World, events, [pair.First, pair.Second],
+                        game.Definition.Teams.Select(team => team.Name).ToArray()).Execute();
+                    new StartLobbyCommand(game.World, events).Execute();
+                }));
+        });
         return builder;
     }
 
@@ -71,6 +86,20 @@ public static class MatchHttp
         if (requireAccount)
         {
             matches.RequireAuthorization();
+            matches.AddEndpointFilter(async (context, next) =>
+            {
+                var http = context.HttpContext;
+                var users = http.RequestServices.GetRequiredService<UserManager<IdentityUser>>();
+                var account = await users.GetUserAsync(http.User);
+                var lifecycle = http.RequestServices.GetRequiredService<MatchLifecycle>();
+                if (account is null || http.Request.RouteValues["matchId"] is not string id ||
+                    !lifecycle.CanAccess(id, account.Id))
+                {
+                    return Results.NotFound();
+                }
+                http.Response.Headers.CacheControl = "no-store";
+                return await next(context);
+            });
         }
         matches.MapPost("/commands", (string matchId, MatchRequest request, IMatchEndpoint endpoint) =>
         {
@@ -167,11 +196,14 @@ public static class MatchHttp
         throw new ArgumentException("Server mode requires loopback URLs (localhost, 127.0.0.1, or [::1]).");
     }
 
-    private static (string RulesHash, Func<IGameEventSink, GameBuilder> Create) Prepare(string path)
+    private static MatchProfile Prepare(string path) =>
+        new(new DslCompiler(MovementPolicies.Bindings).CompileFile(path));
+
+    private sealed record MatchProfile(CompiledGame Compiled)
     {
-        var game = new DslCompiler(MovementPolicies.Bindings).CompileFile(path);
-        var id = Path.GetFileNameWithoutExtension(path);
-        return (game.Definition.Hash, events => new GameBuilder(id, AdapterFactoryBuilder.Create(typeof(MovementPolicies).Assembly),
-            events).WithCompiledGame(game));
+        public GameDefinition Definition => Compiled.Definition;
+        public GameBuilder Create(string id, IGameEventSink events) =>
+            new GameBuilder(id, AdapterFactoryBuilder.Create(typeof(MovementPolicies).Assembly), events)
+                .WithCompiledGame(Compiled);
     }
 }
