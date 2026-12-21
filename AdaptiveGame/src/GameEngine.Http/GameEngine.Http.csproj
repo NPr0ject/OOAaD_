@@ -16,6 +16,7 @@
     <ProjectReference Include="..\GameEngine.Policies.SpaceArena\GameEngine.Policies.SpaceArena.csproj" />
     <ProjectReference Include="..\GameEngine.Runtime\GameEngine.Runtime.csproj" />
     <ProjectReference Include="..\GameEngine.Hosting\GameEngine.Hosting.csproj" />
+    <ProjectReference Include="..\GameEngine.Server\GameEngine.Server.csproj" />
     <ProjectReference Include="..\GameEngine.Serialization\GameEngine.Serialization.csproj" />
   </ItemGroup>
 

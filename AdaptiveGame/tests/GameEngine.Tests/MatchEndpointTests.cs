@@ -1,0 +1,151 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using GameEngine.Abstractions;
+using GameEngine.Adapters;
+using GameEngine.Commands;
+using GameEngine.Http;
+using GameEngine.Runtime;
+using GameEngine.Server;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace GameEngine.Tests;
+
+public sealed class MatchEndpointTests
+{
+    private static string FileFor(string profile) =>
+        Path.Combine(AppContext.BaseDirectory, "games", $"movement-{profile}.game");
+
+    [Fact]
+    public void Shutdown_drains_accepted_commands_on_worker_and_closes_admission()
+    {
+        var threads = new List<string?>();
+        using var matches = new MatchLifecycle([events =>
+            new GameBuilder("one", AdapterFactoryBuilder.Create(), events)
+                .WithTeam("Red")
+                .WithObjectType("Unit", type => type
+                    .Capability("Act", (_, _, _) => new DelegateCommand(() =>
+                        threads.Add(Thread.CurrentThread.Name)))
+                    .Capability("Fail", (_, _, _) => throw new InvalidOperationException("failure")))
+                .WithInitialObject("a", "Unit")], workers: 1);
+        var act = new MatchCommand("Act", "a", "first");
+        Assert.Equal(1L, matches.Submit("one", act)!.Sequence);
+        Assert.Equal(2L, matches.Submit("one", new MatchCommand("Fail", "a", "bad"))!.Sequence);
+        Assert.Equal(3L, matches.Submit("one", act with { IdempotencyKey = "second" })!.Sequence);
+        matches.Dispose();
+
+        Assert.Equal(new[] { "game-worker-0", "game-worker-0" }, threads);
+        Assert.Equal("Failed", matches.Find("one", 2)!.Status);
+        Assert.Equal("CommandFailed", Assert.Single(matches.Find("one", 2)!.Events));
+        var last = matches.Find("one", 3)!;
+        Assert.Equal("Applied", last.Status);
+        Assert.Equal(2, last.Tick);
+        Assert.Equal("TickCompleted", Assert.Single(last.Events));
+        Assert.Equal(EnqueueStatus.RejectedNotRunning, matches.Submit("one", act)!.Status);
+    }
+
+    [Fact]
+    public void Duplicate_match_ids_do_not_replace_the_first_match()
+    {
+        var path = FileFor("heading");
+        Assert.Throws<ArgumentException>(() => MatchHttp.Build(["--server", "--file", path, "--file", path]));
+    }
+
+    [Fact]
+    public async Task Paid_rejection_keeps_the_committed_position_while_free_match_continues()
+    {
+        await using var app = MatchHttp.Build(["--server", "--file", FileFor("paid"),
+            "--file", FileFor("free"), "--urls", "http://127.0.0.1:0"]);
+        await app.StartAsync();
+        using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        foreach (var profile in new[] { "paid", "free" })
+        {
+            var path = $"/api/matches/movement-{profile}/commands";
+            foreach (var key in new[] { "one", "two" })
+            {
+                using var post = await http.PostAsJsonAsync(path, new MatchCommand("Movement", "red", key));
+                Assert.Equal(HttpStatusCode.Accepted, post.StatusCode);
+            }
+        }
+
+        var paid = await WaitForResult(http, "/api/matches/movement-paid/commands/2");
+        var free = await WaitForResult(http, "/api/matches/movement-free/commands/2");
+        Assert.Equal("Rejected", paid.Status);
+        Assert.Equal("ActionRejected", Assert.Single(paid.Events));
+        Assert.Equal(1, paid.Tick);
+        Assert.Equal(1, Assert.IsType<JsonElement>(paid.Properties!["Position"]).GetProperty("x").GetDouble());
+        Assert.Equal(0, Assert.IsType<JsonElement>(paid.Properties["Fuel"]).GetDouble());
+        Assert.Equal("Applied", free.Status);
+        Assert.Equal(2, free.Tick);
+        Assert.Equal(2, Assert.IsType<JsonElement>(free.Properties!["Position"]).GetProperty("x").GetDouble());
+        Assert.Equal(1, Assert.IsType<JsonElement>(free.Properties["Fuel"]).GetDouble());
+        await app.StopAsync();
+    }
+
+    [Fact]
+    public async Task Http_and_scenario_share_one_endpoint_with_independent_worker_results()
+    {
+        await using var app = MatchHttp.Build(["--server", "--file", FileFor("heading"),
+            "--file", FileFor("tracks"), "--urls", "http://127.0.0.1:0"]);
+        await app.StartAsync();
+        using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        var scenario = app.Services.GetRequiredService<IMatchEndpoint>();
+        var move = new MatchCommand("Movement", "red", "first");
+        const string heading = "/api/matches/movement-heading/commands";
+        const string tracks = "/api/matches/movement-tracks/commands";
+
+        Assert.Equal(HttpStatusCode.NotFound, (await http.PostAsync("/api/tick", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound,
+            (await http.PostAsJsonAsync("/api/matches/missing/commands", move)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await http.PostAsJsonAsync(heading, move with { IdempotencyKey = "" })).StatusCode);
+
+        var posts = await Task.WhenAll(http.PostAsJsonAsync(heading, move), http.PostAsJsonAsync(tracks, move));
+        Assert.All(posts, response => Assert.Equal(HttpStatusCode.Accepted, response.StatusCode));
+        Assert.Equal(heading + "/1", posts[0].Headers.Location!.OriginalString);
+        Assert.Equal(tracks + "/1", posts[1].Headers.Location!.OriginalString);
+        Assert.Equal(EnqueueStatus.RejectedDuplicate, scenario.Submit("movement-heading", move)!.Status);
+        Assert.Equal(HttpStatusCode.Conflict, (await http.PostAsJsonAsync(tracks, move)).StatusCode);
+
+        AssertMovement(await WaitForResult(http, heading + "/1"), 1, 0, 4);
+        AssertMovement(await WaitForResult(http, tracks + "/1"), 1, 6, 0);
+
+        var rejected = new MatchCommand("Unknown", "red", "bad");
+        Assert.Equal(2L, scenario.Submit("movement-heading", rejected)!.Sequence);
+        var failure = await WaitForResult(http, heading + "/2");
+        Assert.Equal("Rejected", failure.Status);
+        Assert.Equal(1, failure.Tick);
+        Assert.Equal("ActionRejected", Assert.Single(failure.Events));
+        Assert.Null(scenario.Find("movement-tracks", 2));
+
+        Assert.Equal(3L, scenario.Submit("movement-heading", move with { IdempotencyKey = "second" })!.Sequence);
+        AssertMovement(await WaitForResult(http, heading + "/3"), 2, 0, 8);
+        AssertMovement(await WaitForResult(http, heading + "/1"), 1, 0, 4);
+        await app.StopAsync();
+    }
+
+    private static async Task<MatchOutcome> WaitForResult(HttpClient http, string path)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (true)
+        {
+            var result = await http.GetFromJsonAsync<MatchOutcome>(path, timeout.Token);
+            Assert.NotNull(result);
+            if (result.Status != "Accepted")
+            {
+                return result;
+            }
+            await Task.Delay(10, timeout.Token);
+        }
+    }
+
+    private static void AssertMovement(MatchOutcome result, int tick, double x, double y)
+    {
+        Assert.Equal("Applied", result.Status);
+        Assert.Equal(tick, result.Tick);
+        Assert.Equal(new[] { "ObjectMoved", "TickCompleted" }, result.Events);
+        var position = Assert.IsType<JsonElement>(result.Properties!["Position"]);
+        Assert.Equal(x, position.GetProperty("x").GetDouble(), 8);
+        Assert.Equal(y, position.GetProperty("y").GetDouble(), 8);
+    }
+}

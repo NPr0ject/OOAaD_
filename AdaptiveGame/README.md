@@ -215,6 +215,48 @@ dotnet run --project AdaptiveGame\src\GameEngine.Http\GameEngine.Http.csproj -- 
 `GameHttpRuntime` отделён от endpoint-маппинга и покрыт тестами без запуска
 Kestrel.
 
+### Серверный маршрут команд
+
+Для локальной проверки запустите из корня репозитория два матча на одном сервере.
+ID матча равен имени файла без расширения. Повтор ID прерывает запуск.
+
+```powershell
+dotnet run --project AdaptiveGame/src/GameEngine.Http -c Release -- --server --file AdaptiveGame/games/movement-heading.game --file AdaptiveGame/games/movement-tracks.game --urls http://127.0.0.1:5099
+```
+
+Во втором терминале отправьте одно действие с одинаковым ключом в оба матча.
+
+```powershell
+$root = 'http://127.0.0.1:5099'
+$body = '{"key":"Movement","objectId":"red","idempotencyKey":"first"}'
+foreach ($match in 'movement-heading','movement-tracks') {
+    $url = "$root/api/matches/$match/commands"
+    $receipt = Invoke-RestMethod -Uri $url -Method Post -ContentType application/json -Body $body
+    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+    do {
+        Start-Sleep -Milliseconds 50
+        $result = Invoke-RestMethod "$url/$($receipt.sequence)"
+    } while ($result.status -eq 'Accepted' -and [DateTime]::UtcNow -lt $deadline)
+    $result | ConvertTo-Json -Depth 5
+}
+```
+
+HTTP 202 подтверждает постановку в очередь. Заголовок Location указывает на
+результат по паре из ID матча и номера команды. Результат Applied содержит
+тик 1, события ObjectMoved и TickCompleted и координаты около (0, 4) для
+heading и (6, 0) для tracks. Повтор того же ключа в своём матче даёт HTTP 409
+в пределах окна дедупликации. Отказ действия обозначен Rejected, ошибка
+исполнения — Failed, завершение матча до исполнения — NotExecuted.
+
+HTTP и сценарий обращаются к IMatchEndpoint. Только воркер GameServer
+вызывает Tick. Маршруты одиночной демонстрации, включая /api/tick и
+/api/restart, в этом режиме отсутствуют. MatchLifecycle закрывает приём
+перед мягкой остановкой. Последние завершённые результаты хранятся в памяти
+в пределах вместимости очереди каждого матча. Неизвестный или вытесненный
+результат даёт HTTP 404. Доступны команды с одним objectId и снимок скалярных
+свойств объекта, углов и векторов. Режим предназначен для локальной проверки
+без авторизации, восстановления и долговременного хранения результатов.
+
 ## Проверки
 
 Полный прогон — скрипт `AdaptiveGame\tools\verify.ps1`:
