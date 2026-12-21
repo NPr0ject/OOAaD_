@@ -9,7 +9,7 @@ namespace GameEngine.Http;
 
 public static class AccountHttp
 {
-    public static async Task<WebApplication> BuildAsync(string[] args)
+    public static async Task<WebApplication> BuildAsync(string[] args, IAccountConfirmationMail? confirmationMail = null)
     {
         if (args.Contains("--server") || args.Contains("--file"))
         {
@@ -26,18 +26,24 @@ public static class AccountHttp
 
         var connectionString = new SqliteConnectionStringBuilder { DataSource = Path.GetFullPath(databasePath) }.ToString();
         builder.Services.AddDbContext<AccountDatabase>(options => options.UseSqlite(connectionString));
-        builder.Services.AddIdentityCore<IdentityUser>(options =>
+        var identity = builder.Services.AddIdentityCore<IdentityUser>(options =>
             {
                 options.User.RequireUniqueEmail = true;
                 options.Password.RequiredLength = 15;
+                options.SignIn.RequireConfirmedEmail = confirmationMail is not null;
             })
             .AddEntityFrameworkStores<AccountDatabase>()
             .AddSignInManager();
+        if (confirmationMail is not null)
+        {
+            identity.AddDefaultTokenProviders();
+        }
+
         builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
         builder.Services.AddAuthentication(IdentityConstants.ApplicationScheme).AddIdentityCookies();
         builder.Services.ConfigureApplicationCookie(options =>
         {
-            options.Cookie.Name = "adaptive.accounts";
+            options.Cookie.Name = confirmationMail is null ? "adaptive.accounts" : "adaptive.confirmed-accounts";
             options.Cookie.SameSite = SameSiteMode.Strict;
             options.ExpireTimeSpan = TimeSpan.FromMinutes(30);
             options.SlidingExpiration = false;
@@ -62,13 +68,20 @@ public static class AccountHttp
         }
 
         var accounts = app.MapGroup("/api/accounts");
-        accounts.MapPost("/register", Register);
+        accounts.MapPost("/register", (Credentials request, UserManager<IdentityUser> users,
+            CancellationToken cancellationToken) => Register(request, users, confirmationMail, cancellationToken));
         accounts.MapPost("/login", Login);
         accounts.MapGet("/me", CurrentAccount).RequireAuthorization();
+        if (confirmationMail is not null)
+        {
+            accounts.MapPost("/confirm-email", ConfirmEmail);
+        }
+
         return app;
     }
 
-    private static async Task<IResult> Register(Credentials request, UserManager<IdentityUser> users)
+    private static async Task<IResult> Register(Credentials request, UserManager<IdentityUser> users,
+        IAccountConfirmationMail? confirmationMail, CancellationToken cancellationToken)
     {
         if (!new EmailAddressAttribute().IsValid(request.Email) ||
             string.IsNullOrWhiteSpace(request.Email) || string.IsNullOrEmpty(request.Password))
@@ -76,17 +89,46 @@ public static class AccountHttp
             return Results.BadRequest();
         }
 
+        var user = new IdentityUser { UserName = request.Email, Email = request.Email };
         try
         {
-            var user = new IdentityUser { UserName = request.Email, Email = request.Email };
             var result = await users.CreateAsync(user, request.Password);
-            return result.Succeeded ? Results.Created("/api/accounts/me", null) : Results.BadRequest();
+            if (!result.Succeeded)
+            {
+                return Results.BadRequest();
+            }
         }
         catch (DbUpdateException error) when (error.InnerException is SqliteException { SqliteExtendedErrorCode: 2067 })
         {
             // A concurrent registration can take the unique username after Identity validates it.
             return Results.BadRequest();
         }
+
+        if (confirmationMail is not null)
+        {
+            var token = await users.GenerateEmailConfirmationTokenAsync(user);
+            await confirmationMail.DeliverAsync(
+                new AccountConfirmationMessage(request.Email, user.Id, token), cancellationToken);
+        }
+
+        return Results.Created("/api/accounts/me", null);
+    }
+
+    private static async Task<IResult> ConfirmEmail(Confirmation request, UserManager<IdentityUser> users)
+    {
+        if (string.IsNullOrWhiteSpace(request.AccountId) || string.IsNullOrWhiteSpace(request.Token))
+        {
+            return Results.BadRequest();
+        }
+
+        var user = await users.FindByIdAsync(request.AccountId);
+        if (user is null || await users.IsEmailConfirmedAsync(user))
+        {
+            return Results.BadRequest();
+        }
+
+        var result = await users.ConfirmEmailAsync(user, request.Token);
+        return result.Succeeded ? Results.NoContent() : Results.BadRequest();
     }
 
     private static async Task<IResult> Login(Credentials request, SignInManager<IdentityUser> signIn)
@@ -109,6 +151,8 @@ public static class AccountHttp
     }
 
     private sealed record Credentials(string? Email, string? Password);
+
+    private sealed record Confirmation(string? AccountId, string? Token);
 
     private sealed class AccountDatabase(DbContextOptions<AccountDatabase> options)
         : IdentityDbContext<IdentityUser>(options);
