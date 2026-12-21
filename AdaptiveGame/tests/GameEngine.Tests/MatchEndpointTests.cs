@@ -17,6 +17,107 @@ public sealed class MatchEndpointTests
         Path.Combine(AppContext.BaseDirectory, "games", $"movement-{profile}.game");
 
     [Fact]
+    public async Task Restart_keeps_policy_history_and_rejected_sequence_without_replaying_a_step()
+    {
+        await using var app = MatchHttp.Build(["--server", "--file", FileFor("heading"),
+            "--file", FileFor("tracks"), "--urls", "http://127.0.0.1:0"]);
+        await app.StartAsync();
+        using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        const string heading = "/api/matches/movement-heading";
+        const string tracks = "/api/matches/movement-tracks";
+        var move = new MatchCommand("Movement", "red", "first");
+        var invalid = new MatchCommand("Unknown", "red", "bad");
+
+        async Task<MatchOutcome> Send(string match, MatchCommand command, int sequence)
+        {
+            using var response = await http.PostAsJsonAsync(match + "/commands", command);
+            Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+            var path = $"{match}/commands/{sequence}";
+            Assert.Equal(path, response.Headers.Location!.OriginalString);
+            return await WaitForResult(http, path);
+        }
+
+        AssertMovement(await Send(heading, move, 1), 1, 0, 4);
+        AssertMovement(await Send(tracks, move, 1), 1, 6, 0);
+        Assert.Equal("Rejected", (await Send(heading, invalid, 2)).Status);
+        Assert.Equal(HttpStatusCode.NotFound, (await http.PostAsync("/api/matches/missing/restart", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await http.PostAsync(heading + "/restart", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await http.PostAsJsonAsync(heading + "/commands", move)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await http.PostAsJsonAsync(heading + "/commands", invalid)).StatusCode);
+
+        var next = move with { IdempotencyKey = "second" };
+        AssertMovement(await Send(heading, next, 3), 2, 0, 8);
+        Assert.Equal("Rejected", (await WaitForResult(http, heading + "/commands/2")).Status);
+        AssertMovement(await WaitForResult(http, heading + "/commands/1"), 1, 0, 4);
+        AssertMovement(await Send(tracks, next, 2), 2, 12, 0);
+        await app.StopAsync();
+    }
+
+    [Fact]
+    public void Restart_refuses_pending_work_then_replaces_scope_without_replaying_it()
+    {
+        using var busy = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var scopes = new List<string>();
+        var timeout = TimeSpan.FromSeconds(10);
+        GameBuilder Build(string id, IGameEventSink events, Action<GameCommandContext> act) =>
+            new GameBuilder(id, AdapterFactoryBuilder.Create(), events)
+                .WithTeam("Red")
+                .WithObjectType("Unit", type => type
+                    .Capability("Act", (context, _, _) => new DelegateCommand(() => act(context))))
+                .WithInitialObject("a", "Unit");
+
+        using var matches = new MatchLifecycle([
+            events => Build("other", events, _ =>
+            {
+                busy.Set();
+                release.Wait(timeout);
+            }),
+            events => Build("target", events, context => scopes.Add(context.Scope.Id))
+        ], workers: 1);
+        var act = new MatchCommand("Act", "a", "one");
+        try
+        {
+            Assert.Equal(1L, matches.Submit("other", act)!.Sequence);
+            Assert.True(busy.Wait(timeout));
+            Assert.Equal(1L, matches.Submit("target", act)!.Sequence);
+            Assert.Equal(RestartStatus.Conflict, matches.Restart("target"));
+            Assert.Equal("Accepted", matches.Find("target", 1)!.Status);
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        Assert.True(SpinWait.SpinUntil(() => matches.Find("target", 1)?.Status == "Applied", timeout));
+        Assert.Equal(RestartStatus.Restarted, matches.Restart("target"));
+        Assert.Equal(2L, matches.Submit("target", act with { IdempotencyKey = "two" })!.Sequence);
+        matches.Dispose();
+        Assert.Equal(2, matches.Find("target", 2)!.Tick);
+        Assert.Equal(2, scopes.Count);
+        Assert.NotEqual(scopes[0], scopes[1]);
+    }
+
+    [Fact]
+    public void Incompatible_factory_leaves_the_original_session_attached()
+    {
+        var fingerprint = "first";
+        using var matches = new MatchLifecycle([events =>
+            new GameBuilder("one", AdapterFactoryBuilder.Create(), events)
+                .WithBehaviorFingerprint(fingerprint)
+                .WithTeam("Red")
+                .WithObjectType("Unit", type => type
+                    .Capability("Act", (_, _, _) => new DelegateCommand(() => { })))
+                .WithInitialObject("a", "Unit")]);
+        fingerprint = "changed";
+        Assert.Throws<NotSupportedException>(() => matches.Restart("one"));
+        Assert.Equal(1L, matches.Submit("one", new MatchCommand("Act", "a", "first"))!.Sequence);
+        matches.Dispose();
+        Assert.Equal("Applied", matches.Find("one", 1)!.Status);
+        Assert.Equal(RestartStatus.Conflict, matches.Restart("one"));
+    }
+
+    [Fact]
     public void Shutdown_drains_accepted_commands_on_worker_and_closes_admission()
     {
         var threads = new List<string?>();

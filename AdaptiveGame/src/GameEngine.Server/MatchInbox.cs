@@ -2,6 +2,7 @@ using System.Collections.Frozen;
 using GameEngine.Abstractions;
 using GameEngine.Commands;
 using GameEngine.Runtime;
+using GameEngine.Serialization;
 
 namespace GameEngine.Server;
 
@@ -10,19 +11,56 @@ namespace GameEngine.Server;
 internal sealed class MatchInbox
 {
     private readonly InMemoryGameEventSink _events = new();
+    private readonly Func<IGameEventSink, GameBuilder> _create;
     private readonly Dictionary<long, MatchOutcome> _history = new();
 
     public MatchInbox(Func<IGameEventSink, GameBuilder> create)
     {
-        Game = create(_events)
-            .WithAtomicSteps()
-            .WithExceptionHandler(new ExceptionHandler { DefaultStrategy = new LogAndDropStrategy() })
-            .BuildAndStart();
+        _create = create;
+        Game = Build();
+        Game.Session.Start();
         _events.Clear();
     }
 
     public object Gate { get; } = new();
-    public GameBuildResult Game { get; }
+    public GameBuildResult Game { get; private set; }
+
+    public GameBuildResult Build() => _create(_events)
+        .WithAtomicSteps()
+        .WithExceptionHandler(new ExceptionHandler { DefaultStrategy = new LogAndDropStrategy() })
+        .Build();
+
+    public RestartStatus Restart(GameServer server)
+    {
+        lock (Gate)
+        {
+            var previous = Game.Session;
+            if (Game.World.Status != GameStatus.Running || previous.Queue.Count != 0)
+            {
+                return RestartStatus.Conflict;
+            }
+
+            var snapshot = previous.Snapshot();
+            try
+            {
+                Game = server.Restart(Game.Definition.Id, snapshot);
+                // Номер последнего отказа может быть больше номера успешного шага.
+                // Его нельзя повторно выдать новой команде после восстановления.
+                if (previous.Queue.LastEnqueuedSequence > snapshot.Sequence)
+                {
+                    Game.Session.Queue.Restore([], previous.Queue.LastEnqueuedSequence,
+                        snapshot.KnownIdempotencyKeys);
+                }
+                previous.Stop();
+                return RestartStatus.Restarted;
+            }
+            finally
+            {
+                // События инициализации и останова не принадлежат следующему ходу.
+                _events.Clear();
+            }
+        }
+    }
 
     public MatchReceipt Submit(MatchCommand command)
     {
