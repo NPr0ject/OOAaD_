@@ -73,7 +73,7 @@ public static class MatchHttp
         return app;
     }
 
-    private static void ConfigureLocalBinding(WebApplicationBuilder builder)
+    internal static void ConfigureLocalBinding(WebApplicationBuilder builder)
     {
         var urls = (builder.Configuration["urls"] ?? "")
             .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
