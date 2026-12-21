@@ -8,6 +8,27 @@ namespace GameEngine.Tests;
 public sealed class MatchmakingQueueTests
 {
     [Fact]
+    public void Same_hash_does_not_mix_modes_and_leave_repairs_the_non_default_pair()
+    {
+        var queue = new MatchmakingQueue();
+        queue.TryJoinMode("a", "first", "shared");
+        queue.TryJoinMode("b", "second", "shared");
+        queue.TryJoinMode("c", "second", "other");
+        Assert.Null(queue.Invitation("b"));
+        queue.TryJoinMode("d", "second", "shared");
+        queue.TryJoinMode("e", "second", "shared");
+        var old = queue.Invitation("b")!;
+        Assert.Equal(old, queue.Invitation("d"));
+        Assert.Null(queue.TryJoinMode("b", "first", "shared"));
+        queue.Leave("d");
+        var next = queue.Invitation("b")!;
+        Assert.NotEqual(old.LobbyId, next.LobbyId);
+        Assert.Equal(next, queue.Invitation("e"));
+        Assert.Null(queue.Invitation("a"));
+        Assert.Null(queue.Invitation("c"));
+    }
+
+    [Fact]
     public void Start_checks_profile_and_keeps_demo_separate_even_when_names_collide()
     {
         static GameBuilder Create(string id, IGameEventSink events) =>
