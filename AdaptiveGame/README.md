@@ -219,6 +219,9 @@ Kestrel.
 
 Для локальной проверки запустите из корня репозитория два матча на одном сервере.
 ID матча равен имени файла без расширения. Повтор ID прерывает запуск.
+В режиме `--server` адреса из `--urls` и `Kestrel:Endpoints` должны быть
+loopback-адресами. По умолчанию используется `http://localhost:5000`.
+Для изменения адресов перезапустите сервер.
 
 ```powershell
 dotnet run --project AdaptiveGame/src/GameEngine.Http -c Release -- --server --file AdaptiveGame/games/movement-heading.game --file AdaptiveGame/games/movement-tracks.game --urls http://127.0.0.1:5099

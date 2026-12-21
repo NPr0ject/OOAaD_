@@ -51,6 +51,35 @@ public sealed class MatchEndpointTests
         Assert.Throws<ArgumentException>(() => MatchHttp.Build(["--server", "--file", path, "--file", path]));
     }
 
+    [Theory]
+    [InlineData("--urls", "http://0.0.0.0:0")]
+    [InlineData("--urls", "http://127.0.0.1:0;http://[::]:0")]
+    [InlineData("--Kestrel:Endpoints:Match:Url", "http://0.0.0.0:0")]
+    public void Server_mode_rejects_non_loopback_bindings_before_start(string option, string address)
+    {
+        var error = Assert.Throws<ArgumentException>(() =>
+            MatchHttp.Build(["--server", "--file", FileFor("heading"), option, address]));
+        Assert.Contains("loopback", error.Message);
+    }
+
+    [Fact]
+    public async Task Server_mode_uses_the_validated_kestrel_endpoint_snapshot()
+    {
+        const string endpointKey = "Kestrel:Endpoints:Match:Url";
+        await using var app = MatchHttp.Build(["--server", "--file", FileFor("heading"),
+            "--" + endpointKey, "http://127.0.0.1:0"]);
+        app.Configuration[endpointKey] = "http://0.0.0.0:0";
+        await app.StartAsync();
+        var address = new Uri(Assert.Single(app.Urls));
+        Assert.Equal("127.0.0.1", address.Host);
+        Assert.NotEqual(0, address.Port);
+        using var http = new HttpClient { BaseAddress = address };
+        using var response = await http.PostAsJsonAsync("/api/matches/movement-heading/commands",
+            new MatchCommand("Movement", "red", "first"));
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        await app.StopAsync();
+    }
+
     [Fact]
     public async Task Paid_rejection_keeps_the_committed_position_while_free_match_continues()
     {
