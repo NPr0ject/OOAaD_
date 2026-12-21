@@ -19,6 +19,17 @@ public static class MatchHttp
 
     public static WebApplication Build(string[] args)
     {
+        var app = CreateBuilder(args).Build();
+        MapMatches(app, requireAccount: false);
+        return app;
+    }
+
+    internal static WebApplicationBuilder CreateBuilder(string[] args)
+    {
+        if (args.Contains("--accounts"))
+        {
+            throw new ArgumentException("Use AccountHttp.BuildAsync for authenticated matches.");
+        }
         var files = new List<string>();
         var hostArgs = new List<string>();
         var tokens = new Queue<string>(args);
@@ -47,11 +58,19 @@ public static class MatchHttp
         var builder = WebApplication.CreateBuilder(hostArgs.ToArray());
         ConfigureLocalBinding(builder);
         builder.Services.AddSingleton<IMatchEndpoint>(_ => new MatchLifecycle(factories));
-        var app = builder.Build();
+        return builder;
+    }
+
+    internal static void MapMatches(WebApplication app, bool requireAccount)
+    {
         // Запуск и проверка уникальности ID до приёма первого запроса.
         _ = app.Services.GetRequiredService<IMatchEndpoint>();
-        const string commands = "/api/matches/{matchId}/commands";
-        app.MapPost(commands, (string matchId, MatchRequest request, IMatchEndpoint endpoint) =>
+        var matches = app.MapGroup("/api/matches/{matchId}");
+        if (requireAccount)
+        {
+            matches.RequireAuthorization();
+        }
+        matches.MapPost("/commands", (string matchId, MatchRequest request, IMatchEndpoint endpoint) =>
         {
             if (!request.TryRead(out var command))
             {
@@ -72,19 +91,18 @@ public static class MatchHttp
                 _ => Results.Conflict(body)
             };
         });
-        app.MapGet(commands + "/{sequence:long}", (string matchId, long sequence, IMatchEndpoint endpoint) =>
+        matches.MapGet("/commands/{sequence:long}", (string matchId, long sequence, IMatchEndpoint endpoint) =>
             endpoint.Find(matchId, sequence) is { } outcome ? Results.Ok(outcome) : Results.NotFound());
-        app.MapPost("/api/matches/{matchId}/restart", (string matchId, IMatchEndpoint endpoint) =>
+        matches.MapPost("/restart", (string matchId, IMatchEndpoint endpoint) =>
             endpoint.Restart(matchId) switch
             {
                 RestartStatus.Restarted => Results.NoContent(),
                 RestartStatus.NotFound => Results.NotFound(),
                 _ => Results.Conflict()
             });
-        return app;
     }
 
-    private static void ConfigureLocalBinding(WebApplicationBuilder builder)
+    internal static void ConfigureLocalBinding(WebApplicationBuilder builder)
     {
         var urls = (builder.Configuration["urls"] ?? "")
             .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
