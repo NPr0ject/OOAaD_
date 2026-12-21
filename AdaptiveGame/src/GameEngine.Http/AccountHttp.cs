@@ -11,13 +11,18 @@ public static class AccountHttp
 {
     public static async Task<WebApplication> BuildAsync(string[] args, IAccountConfirmationMail? confirmationMail = null)
     {
-        if (args.Contains("--server") || args.Contains("--file"))
+        var withMatches = args.Contains("--server");
+        if (!withMatches && args.Contains("--file"))
         {
-            throw new ArgumentException("Account mode runs separately from matches and the game demo.");
+            throw new ArgumentException("Account mode requires --server to load matches.");
         }
 
-        var builder = WebApplication.CreateBuilder(args.Where(arg => arg != "--accounts").ToArray());
-        MatchHttp.ConfigureLocalBinding(builder);
+        var hostArgs = args.Where(arg => arg != "--accounts").ToArray();
+        var builder = withMatches ? MatchHttp.CreateBuilder(hostArgs) : WebApplication.CreateBuilder(hostArgs);
+        if (!withMatches)
+        {
+            MatchHttp.ConfigureLocalBinding(builder);
+        }
         var databasePath = builder.Configuration["Accounts:DatabasePath"];
         if (string.IsNullOrWhiteSpace(databasePath))
         {
@@ -60,6 +65,10 @@ public static class AccountHttp
         {
             await using var scope = app.Services.CreateAsyncScope();
             await scope.ServiceProvider.GetRequiredService<AccountDatabase>().Database.EnsureCreatedAsync();
+            if (withMatches)
+            {
+                MatchHttp.MapMatches(app, requireAccount: true);
+            }
         }
         catch
         {

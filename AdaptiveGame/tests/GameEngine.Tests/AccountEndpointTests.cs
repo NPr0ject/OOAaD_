@@ -2,12 +2,68 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Json;
 using GameEngine.Http;
+using GameEngine.Server;
 using Microsoft.Data.Sqlite;
 
 namespace GameEngine.Tests;
 
 public sealed class AccountEndpointTests
 {
+    [Fact]
+    public async Task Combined_host_keeps_loopback_and_requires_a_confirmed_session_for_matches()
+    {
+        var directory = Directory.CreateTempSubdirectory("adaptive-combined-");
+        var databasePath = Path.Combine(directory.FullName, "accounts.db");
+        var profile = Path.Combine(AppContext.BaseDirectory, "games", "movement-heading.game");
+        string[] args = ["--server", "--accounts", "--file", profile, "--Accounts:DatabasePath", databasePath];
+        const string email = "player@example.test";
+        const string password = "Strong-Test-42!";
+        const string match = "/api/matches/movement-heading";
+        var move = new MatchCommand("Movement", "red", "first");
+        var mail = new CapturedMail();
+        try
+        {
+            Assert.Throws<ArgumentException>(() => MatchHttp.Build(args));
+            await Assert.ThrowsAsync<ArgumentException>(() =>
+                AccountHttp.BuildAsync([.. args, "--urls", "http://0.0.0.0:0"], mail));
+            Assert.False(File.Exists(databasePath));
+            await using var app = await AccountHttp.BuildAsync([.. args, "--urls", "http://127.0.0.1:0"], mail);
+            await app.StartAsync();
+            using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
+                { BaseAddress = new Uri(Assert.Single(app.Urls)) };
+            await ExpectPost(http, "register", email, password, HttpStatusCode.Created);
+            await ExpectPost(http, "login", email, password, HttpStatusCode.Unauthorized);
+            Assert.Equal(HttpStatusCode.Unauthorized, (await http.PostAsJsonAsync(match + "/commands", move)).StatusCode);
+            Assert.Equal(HttpStatusCode.Unauthorized, (await http.GetAsync(match + "/commands/1")).StatusCode);
+            Assert.Equal(HttpStatusCode.Unauthorized, (await http.PostAsync(match + "/restart", null)).StatusCode);
+
+            var message = Assert.Single(mail.Messages);
+            await ExpectConfirmation(http, message.AccountId, message.Token, HttpStatusCode.NoContent);
+            await ExpectPost(http, "login", email, password, HttpStatusCode.NoContent);
+            Assert.Equal(new AccountView(message.AccountId, email), await http.GetFromJsonAsync<AccountView>("/api/accounts/me"));
+            using var post = await http.PostAsJsonAsync(match + "/commands", move);
+            Assert.Equal(HttpStatusCode.Accepted, post.StatusCode);
+            Assert.Equal(match + "/commands/1", post.Headers.Location!.OriginalString);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            MatchOutcome? result;
+            do
+            {
+                await Task.Delay(10, timeout.Token);
+                result = await http.GetFromJsonAsync<MatchOutcome>(post.Headers.Location, timeout.Token);
+                Assert.NotNull(result);
+            } while (result.Status == "Accepted");
+            Assert.Equal("Applied", result.Status);
+            Assert.Equal(1, result.Tick);
+            Assert.Contains("ObjectMoved", result.Events);
+            Assert.Equal(HttpStatusCode.NoContent, (await http.PostAsync(match + "/restart", null)).StatusCode);
+            await app.StopAsync();
+        }
+        finally
+        {
+            RemoveDatabase(directory, databasePath);
+        }
+    }
+
     [Fact]
     public async Task Registration_survives_restart_and_me_requires_the_current_session()
     {
