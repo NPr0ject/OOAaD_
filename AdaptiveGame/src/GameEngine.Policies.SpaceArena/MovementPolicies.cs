@@ -8,6 +8,11 @@ public static class MovementPolicies
     public static IReadOnlyDictionary<string, Func<ObjectTypeDefinition, CapabilityCommandFactory>> Bindings { get; } =
         new Dictionary<string, Func<ObjectTypeDefinition, CapabilityCommandFactory>>(StringComparer.Ordinal)
         {
+            ["reverse.v1"] = type =>
+            {
+                Require<Vector2>(type, nameof(IReversible.Velocity));
+                return (context, item, _) => new ReverseVelocityCommand(context.Adapters.Create<IReversible>(item));
+            },
             ["heading.v1"] = type => Bind<IShip, Angle>(type, nameof(IShip.Angle), nameof(IShip.Speed)),
             ["tracks.v1"] = type => Bind<ITank, Vector2>(type, nameof(ITank.Direction), nameof(ITank.TrackSpeed))
         }.AsReadOnly();
