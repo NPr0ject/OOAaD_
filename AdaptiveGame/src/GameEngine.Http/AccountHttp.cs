@@ -24,10 +24,6 @@ public static class AccountHttp
         {
             MatchHttp.ConfigureLocalBinding(builder);
         }
-        else
-        {
-            builder.Services.AddSingleton<MatchmakingQueue>();
-        }
         var databasePath = builder.Configuration["Accounts:DatabasePath"];
         if (string.IsNullOrWhiteSpace(databasePath))
         {
@@ -76,6 +72,8 @@ public static class AccountHttp
                 var queue = app.MapGroup("/api/matchmaking/queue").RequireAuthorization();
                 queue.MapPut("/me", JoinQueue);
                 queue.MapDelete("/me", LeaveQueue);
+                queue.MapGet("/me/invitation", GetInvitation);
+                queue.MapPut("/me/invitation/{lobbyId:long}", AcceptInvitation);
             }
         }
         catch
@@ -95,6 +93,31 @@ public static class AccountHttp
         }
 
         return app;
+    }
+
+    private static async Task<IResult> GetInvitation(HttpContext context, UserManager<IdentityUser> users,
+        MatchmakingQueue queue)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        var account = await users.GetUserAsync(context.User);
+        if (account is null)
+        {
+            return Results.Unauthorized();
+        }
+        return queue.Invitation(account.Id) is { } invitation ? Results.Ok(invitation) : Results.NotFound();
+    }
+
+    private static async Task<IResult> AcceptInvitation(long lobbyId, HttpContext context,
+        UserManager<IdentityUser> users, MatchmakingQueue queue)
+    {
+        var account = await users.GetUserAsync(context.User);
+        if (account is null)
+        {
+            return Results.Unauthorized();
+        }
+        queue.Accept(account.Id, lobbyId);
+        var current = queue.Invitation(account.Id);
+        return current?.LobbyId == lobbyId ? Results.Ok(current) : Results.NotFound();
     }
 
     private static async Task<IResult> JoinQueue(HttpContext context, UserManager<IdentityUser> users,

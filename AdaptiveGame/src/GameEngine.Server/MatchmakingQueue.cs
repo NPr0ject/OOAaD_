@@ -1,9 +1,10 @@
 namespace GameEngine.Server;
 
 public sealed record LobbyPair(long Id, string RulesHash, string First, string Second);
+public sealed record LobbyInvitation(long LobbyId, bool Accepted, bool Ready);
 
 /// <summary>Одна заявка на игрока. Номер фиксирует порядок входа в пределах процесса.</summary>
-public sealed class MatchmakingQueue
+public sealed class MatchmakingQueue(string? defaultRulesHash = null)
 {
     private sealed record Ticket(long Number, string AccountId, string? RulesHash)
     {
@@ -12,10 +13,36 @@ public sealed class MatchmakingQueue
     }
 
     private readonly Dictionary<string, Ticket> _tickets = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> _ready = new(StringComparer.Ordinal);
     private long _lastIssued;
     private long _lastLobby;
 
-    public long Join(string accountId) => Join(accountId, null);
+    public long Join(string accountId)
+    {
+        lock (_tickets)
+        {
+            var number = Join(accountId, defaultRulesHash);
+            if (defaultRulesHash is not null)
+            {
+                TryPair(defaultRulesHash);
+            }
+            return number;
+        }
+    }
+
+    public LobbyInvitation? Invitation(string accountId)
+    {
+        lock (_tickets)
+        {
+            if (_ready.TryGetValue(accountId, out var id))
+            {
+                return new LobbyInvitation(id, true, true);
+            }
+            return _tickets.TryGetValue(accountId, out var ticket) && ticket.Lobby is { } lobby
+                ? new LobbyInvitation(lobby.Id, ticket.Accepted, false)
+                : null;
+        }
+    }
 
     /// <summary>Версию передаёт сервер. Заявки без версии пока не участвуют в подборе.</summary>
     public long Join(string accountId, string? rulesHash)
@@ -31,6 +58,7 @@ public sealed class MatchmakingQueue
             {
                 ticket = new Ticket(++_lastIssued, accountId, rulesHash);
                 _tickets.Add(accountId, ticket);
+                _ready.Remove(accountId);
             }
             else if (rulesHash is not null && ticket.RulesHash != rulesHash)
             {
@@ -75,6 +103,7 @@ public sealed class MatchmakingQueue
             }
             _tickets.Remove(lobby.First);
             _tickets.Remove(lobby.Second);
+            _ready[lobby.First] = _ready[lobby.Second] = lobby.Id;
             return lobby;
         }
     }
@@ -88,6 +117,10 @@ public sealed class MatchmakingQueue
                 var other = _tickets[lobby.First == accountId ? lobby.Second : lobby.First];
                 other.Lobby = null;
                 other.Accepted = false;
+                if (defaultRulesHash == lobby.RulesHash)
+                {
+                    TryPair(lobby.RulesHash);
+                }
             }
         }
     }

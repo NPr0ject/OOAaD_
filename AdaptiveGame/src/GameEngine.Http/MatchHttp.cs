@@ -53,11 +53,13 @@ public static class MatchHttp
         {
             throw new ArgumentException("Expected --file <game-file> in server mode.");
         }
-        var factories = files.ToDictionary(path => Path.GetFileNameWithoutExtension(path), Prepare,
-            StringComparer.Ordinal).Values;
+        var profiles = files.ToDictionary(path => Path.GetFileNameWithoutExtension(path), Prepare,
+            StringComparer.Ordinal);
         var builder = WebApplication.CreateBuilder(hostArgs.ToArray());
         ConfigureLocalBinding(builder);
-        builder.Services.AddSingleton<IMatchEndpoint>(_ => new MatchLifecycle(factories));
+        var primary = profiles[Path.GetFileNameWithoutExtension(files[0])];
+        builder.Services.AddSingleton(_ => new MatchmakingQueue(primary.RulesHash));
+        builder.Services.AddSingleton<IMatchEndpoint>(_ => new MatchLifecycle(profiles.Values.Select(p => p.Create)));
         return builder;
     }
 
@@ -165,11 +167,11 @@ public static class MatchHttp
         throw new ArgumentException("Server mode requires loopback URLs (localhost, 127.0.0.1, or [::1]).");
     }
 
-    private static Func<IGameEventSink, GameBuilder> Prepare(string path)
+    private static (string RulesHash, Func<IGameEventSink, GameBuilder> Create) Prepare(string path)
     {
         var game = new DslCompiler(MovementPolicies.Bindings).CompileFile(path);
         var id = Path.GetFileNameWithoutExtension(path);
-        return events => new GameBuilder(id, AdapterFactoryBuilder.Create(typeof(MovementPolicies).Assembly),
-            events).WithCompiledGame(game);
+        return (game.Definition.Hash, events => new GameBuilder(id, AdapterFactoryBuilder.Create(typeof(MovementPolicies).Assembly),
+            events).WithCompiledGame(game));
     }
 }
