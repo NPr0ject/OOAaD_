@@ -1,0 +1,13 @@
+game "arguments"
+team Red
+object Unit {
+    team: Red
+    property Position: Vector2 = (0, 0)
+    property Fuel: Number = 10
+}
+command Advance(unit: Unit, delta: Vector2, amount: Number = 1) {
+    unit.Position = unit.Position + delta
+    unit.Fuel = unit.Fuel - amount
+}
+initial "red": Unit
+capability "Movement" = Advance

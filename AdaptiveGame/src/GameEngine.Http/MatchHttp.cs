@@ -51,8 +51,12 @@ public static class MatchHttp
         // Запуск и проверка уникальности ID до приёма первого запроса.
         _ = app.Services.GetRequiredService<IMatchEndpoint>();
         const string commands = "/api/matches/{matchId}/commands";
-        app.MapPost(commands, (string matchId, MatchCommand command, IMatchEndpoint endpoint) =>
+        app.MapPost(commands, (string matchId, MatchRequest request, IMatchEndpoint endpoint) =>
         {
+            if (!request.TryRead(out var command))
+            {
+                return Results.BadRequest(new { status = "RejectedInvalid", error = "Invalid arguments." });
+            }
             var receipt = endpoint.Submit(matchId, command);
             if (receipt is null)
             {
@@ -63,7 +67,7 @@ public static class MatchHttp
             {
                 EnqueueStatus.Accepted => Results.Accepted(
                     $"/api/matches/{Uri.EscapeDataString(matchId)}/commands/{receipt.Sequence}", body),
-                EnqueueStatus.RejectedInvalid => Results.BadRequest(body),
+                EnqueueStatus.RejectedInvalid => Results.BadRequest(new { body.status, body.Sequence, receipt.Error }),
                 EnqueueStatus.RejectedQueueFull => Results.Json(body, statusCode: 429),
                 _ => Results.Conflict(body)
             };
