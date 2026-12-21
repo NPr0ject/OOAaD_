@@ -65,6 +65,52 @@ public sealed class AccountEndpointTests
     }
 
     [Fact]
+    public async Task Queue_uses_the_logged_in_account_and_repeated_join_keeps_order()
+    {
+        var directory = Directory.CreateTempSubdirectory("adaptive-queue-");
+        var databasePath = Path.Combine(directory.FullName, "accounts.db");
+        var profile = Path.Combine(AppContext.BaseDirectory, "games", "movement-heading.game");
+        const string queue = "/api/matchmaking/queue/me";
+        const string password = "Strong-Test-42!";
+        try
+        {
+            await using var app = await AccountHttp.BuildAsync(["--accounts", "--server", "--file", profile,
+                "--Accounts:DatabasePath", databasePath, "--urls", "http://127.0.0.1:0"]);
+            await app.StartAsync();
+            var root = new Uri(Assert.Single(app.Urls));
+            using var first = new HttpClient { BaseAddress = root };
+            using var second = new HttpClient { BaseAddress = root };
+            Assert.Equal(HttpStatusCode.Unauthorized, (await first.PutAsync(queue, null)).StatusCode);
+            Assert.Equal(HttpStatusCode.Unauthorized, (await first.DeleteAsync(queue)).StatusCode);
+            foreach (var (http, email) in new[] { (first, "one@example.test"), (second, "two@example.test") })
+            {
+                await ExpectPost(http, "register", email, password, HttpStatusCode.Created);
+                await ExpectPost(http, "login", email, password, HttpStatusCode.NoContent);
+            }
+
+            static async Task<long> Join(HttpClient client)
+            {
+                using var response = await client.PutAsync(queue + "?accountId=ignored", null);
+                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+                return (await response.Content.ReadFromJsonAsync<QueueReceipt>())!.Ticket;
+            }
+
+            Assert.All(await Task.WhenAll(Join(first), Join(first)), id => Assert.Equal(1L, id));
+            Assert.Equal(2L, await Join(second));
+            Assert.Equal(HttpStatusCode.NoContent, (await first.DeleteAsync(queue)).StatusCode);
+            Assert.Equal(2L, await Join(second));
+            Assert.Equal(3L, await Join(first));
+            await app.StopAsync();
+        }
+        finally
+        {
+            RemoveDatabase(directory, databasePath);
+        }
+    }
+
+    private sealed record QueueReceipt(long Ticket);
+
+    [Fact]
     public async Task Registration_survives_restart_and_me_requires_the_current_session()
     {
         var directory = Directory.CreateTempSubdirectory("adaptive-accounts-");

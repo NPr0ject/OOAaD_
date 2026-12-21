@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using GameEngine.Server;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
@@ -22,6 +23,10 @@ public static class AccountHttp
         if (!withMatches)
         {
             MatchHttp.ConfigureLocalBinding(builder);
+        }
+        else
+        {
+            builder.Services.AddSingleton<MatchmakingQueue>();
         }
         var databasePath = builder.Configuration["Accounts:DatabasePath"];
         if (string.IsNullOrWhiteSpace(databasePath))
@@ -68,6 +73,9 @@ public static class AccountHttp
             if (withMatches)
             {
                 MatchHttp.MapMatches(app, requireAccount: true);
+                var queue = app.MapGroup("/api/matchmaking/queue").RequireAuthorization();
+                queue.MapPut("/me", JoinQueue);
+                queue.MapDelete("/me", LeaveQueue);
             }
         }
         catch
@@ -87,6 +95,25 @@ public static class AccountHttp
         }
 
         return app;
+    }
+
+    private static async Task<IResult> JoinQueue(HttpContext context, UserManager<IdentityUser> users,
+        MatchmakingQueue queue)
+    {
+        var account = await users.GetUserAsync(context.User);
+        return account is null ? Results.Unauthorized() : Results.Ok(new { ticket = queue.Join(account.Id) });
+    }
+
+    private static async Task<IResult> LeaveQueue(HttpContext context, UserManager<IdentityUser> users,
+        MatchmakingQueue queue)
+    {
+        var account = await users.GetUserAsync(context.User);
+        if (account is null)
+        {
+            return Results.Unauthorized();
+        }
+        queue.Leave(account.Id);
+        return Results.NoContent();
     }
 
     private static async Task<IResult> Register(Credentials request, UserManager<IdentityUser> users,
