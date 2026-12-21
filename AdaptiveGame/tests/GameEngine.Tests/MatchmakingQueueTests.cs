@@ -1,9 +1,91 @@
+using GameEngine.Abstractions;
+using GameEngine.Adapters;
+using GameEngine.Runtime;
 using GameEngine.Server;
 
 namespace GameEngine.Tests;
 
 public sealed class MatchmakingQueueTests
 {
+    [Fact]
+    public void Start_checks_profile_and_keeps_demo_separate_even_when_names_collide()
+    {
+        static GameBuilder Create(string id, IGameEventSink events) =>
+            new GameBuilder(id, AdapterFactoryBuilder.Create(), events).WithTeam("Red");
+        const string profileId = "lobby-1";
+        using var server = new MatchLifecycle([events => Create(profileId, events)]);
+        var pair = new LobbyPair(1, server.GetProfileRulesHash(profileId), "a", "b");
+        var starts = 0;
+        void Initialize(GameBuildResult game) => starts++;
+        Assert.Throws<InvalidOperationException>(() =>
+            server.StartLobbyMatch(pair with { RulesHash = "other" }, profileId, Create, Initialize));
+        Assert.Throws<InvalidOperationException>(() =>
+            server.StartLobbyMatch(pair, profileId, Create, _ => throw new InvalidOperationException("failed setup")));
+        var id = server.StartLobbyMatch(pair, profileId, Create, Initialize);
+        Assert.NotEqual("lobby-1", id);
+        Assert.Equal(id, server.StartLobbyMatch(pair, profileId, Create, Initialize));
+        Assert.Equal(1, starts);
+        Assert.True(server.CanAccess("lobby-1", "other"));
+        Assert.False(server.CanAccess(id, "other"));
+        Assert.True(server.CanAccess(id, "a"));
+        Assert.True(server.CanAccess(id, "b"));
+    }
+
+    [Fact]
+    public void Mismatched_factory_is_rejected_before_publication_and_the_lobby_can_retry()
+    {
+        static GameBuilder Create(string id, IGameEventSink events, string version) =>
+            new GameBuilder(id, AdapterFactoryBuilder.Create(), events).WithTeam("Red").WithBehaviorFingerprint(version);
+        const string profileId = "selected";
+        using var server = new MatchLifecycle([events => Create(profileId, events, "v1")]);
+        var starts = 0;
+        var version = "v2";
+        var queue = new MatchmakingQueue(server.GetProfileRulesHash(profileId), pair =>
+            server.StartLobbyMatch(pair, profileId, (id, events) => Create(id, events, version), _ => starts++));
+        queue.Join("a");
+        queue.Join("b");
+        var lobby = queue.Invitation("a")!.LobbyId;
+        Assert.Null(queue.Accept("a", lobby));
+        var error = Assert.Throws<LobbyStartException>(() => queue.Accept("b", lobby));
+        Assert.Contains("does not match", Assert.IsType<InvalidOperationException>(error.InnerException).Message);
+        Assert.Equal(new LobbyInvitation(lobby, true, false), queue.Invitation("a"));
+        Assert.False(server.CanAccess($"lobby-{lobby}", "a"));
+        Assert.Equal(0, starts);
+
+        version = "v1";
+        Assert.NotNull(queue.Accept("b", lobby));
+        Assert.Null(queue.Accept("b", lobby));
+        var matchId = Assert.IsType<string>(queue.Invitation("a")!.MatchId);
+        Assert.True(server.CanAccess(matchId, "a"));
+        Assert.Equal(1, starts);
+    }
+
+    [Fact]
+    public void Failed_start_preserves_the_pair_for_retry_without_repeating_a_successful_start()
+    {
+        var attempts = 0;
+        var queue = new MatchmakingQueue("v1", pair =>
+        {
+            Assert.Equal("v1", pair.RulesHash);
+            if (++attempts == 1)
+            {
+                throw new InvalidOperationException("start failed");
+            }
+            return "started";
+        });
+        queue.Join("a");
+        queue.Join("b");
+        var id = queue.Invitation("a")!.LobbyId;
+        Assert.Null(queue.Accept("a", id));
+        Assert.Throws<LobbyStartException>(() => queue.Accept("b", id));
+        Assert.Equal(new LobbyInvitation(id, true, false), queue.Invitation("a"));
+        Assert.Equal(new LobbyInvitation(id, false, false), queue.Invitation("b"));
+        Assert.NotNull(queue.Accept("b", id));
+        Assert.Null(queue.Accept("b", id));
+        Assert.Equal("started", queue.Invitation("a")!.MatchId);
+        Assert.Equal(2, attempts);
+    }
+
     [Fact]
     public void Pairing_keeps_fifo_within_the_same_rules_and_reserves_both_tickets()
     {

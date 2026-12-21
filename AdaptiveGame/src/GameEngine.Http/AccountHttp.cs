@@ -115,7 +115,14 @@ public static class AccountHttp
         {
             return Results.Unauthorized();
         }
-        queue.Accept(account.Id, lobbyId);
+        try
+        {
+            queue.Accept(account.Id, lobbyId);
+        }
+        catch (LobbyStartException)
+        {
+            return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+        }
         var current = queue.Invitation(account.Id);
         return current?.LobbyId == lobbyId ? Results.Ok(current) : Results.NotFound();
     }
