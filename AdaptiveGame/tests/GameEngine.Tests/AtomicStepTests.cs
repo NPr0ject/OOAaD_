@@ -86,6 +86,32 @@ public sealed class AtomicStepTests
     }
 
     [Fact]
+    public void Rejected_factory_rolls_back_world_and_discards_its_event()
+    {
+        var log = new InMemoryGameEventSink();
+        var game = new GameBuilder("sample", AdapterFactoryBuilder.Create(), log)
+            .WithAtomicSteps()
+            .WithTeam("Red")
+            .WithObjectType("Unit", type => type.Property("X", 0)
+                .Capability("Act", (context, item, _) =>
+                {
+                    ((IMutableGameItem)item).SetProperty("X", 42);
+                    context.Events.Publish(new GameEvent("FactoryEffect", "effect"));
+                    throw new CommandRejectedException("factory rejected");
+                }))
+            .WithInitialObject("a", "Unit")
+            .BuildAndStart();
+        log.Clear();
+        Assert.True(game.Session.Enqueue("Act", Args).Accepted);
+        var error = Assert.IsType<CommandRejectedException>(game.Session.Tick().Error);
+        Assert.Equal("factory rejected", error.Message);
+        Assert.Equal(0, game.World.Find("a")!.Properties["X"]);
+        Assert.Equal(0, game.World.Tick);
+        Assert.Equal(0, game.World.Sequence);
+        Assert.Equal("ActionRejected", Assert.Single(log.Events).Type);
+    }
+
+    [Fact]
     public void Retry_publishes_only_successful_attempt()
     {
         var log = new InMemoryGameEventSink();

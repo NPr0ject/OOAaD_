@@ -267,12 +267,16 @@ public sealed class GameSession
                         throw new CommandRejectedException($"Unknown capability '{envelope.CommandKey}'.");
                     }
 
-                    var resolved = Scope.Resolve(
-                        envelope.CommandKey,
-                        envelope.ToArguments(capability.ParameterNames));
-                    var command = resolved as ICommand
-                        ?? throw new InvalidOperationException(
-                            $"Dependency '{envelope.CommandKey}' did not resolve to {nameof(ICommand)}.");
+                    ICommand ResolveCommand() =>
+                        Scope.Resolve(envelope.CommandKey, envelope.ToArguments(capability.ParameterNames))
+                            as ICommand ?? throw new InvalidOperationException(
+                                $"Dependency '{envelope.CommandKey}' did not resolve to {nameof(ICommand)}.");
+
+                    // При атомарном шаге фабрика тоже может изменить мир.
+                    // Вызываем её после снимка, внутри WorldTransactionCommand.
+                    var command = pending is null
+                        ? ResolveCommand()
+                        : new DelegateCommand(() => ResolveCommand().Execute());
 
                     if (IsTransactionalRules)
                     {
