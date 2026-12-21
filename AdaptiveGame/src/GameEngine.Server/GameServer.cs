@@ -323,6 +323,12 @@ public sealed class GameServer
             {
                 lock (inbox.Gate)
                 {
+                    // Список игр воркер получил до блокировки. За это время
+                    // Restart мог уже заменить сессию под тем же ID.
+                    if (!ReferenceEquals(game, inbox.Game))
+                    {
+                        return new TickResult(CommandExecuted: false);
+                    }
                     var result = game.Session.Tick();
                     inbox.Record(result);
                     return result;

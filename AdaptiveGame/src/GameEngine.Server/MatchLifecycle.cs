@@ -5,6 +5,7 @@ namespace GameEngine.Server;
 
 public sealed record MatchCommand(string Key, string ObjectId, string IdempotencyKey);
 public sealed record MatchReceipt(EnqueueStatus Status, long? Sequence);
+public enum RestartStatus { Restarted, NotFound, Conflict }
 public sealed record MatchOutcome(long Sequence, string Status, int Tick,
     IReadOnlyList<string> Events, IReadOnlyDictionary<string, object?>? Properties);
 
@@ -12,12 +13,14 @@ public interface IMatchEndpoint
 {
     MatchReceipt? Submit(string matchId, MatchCommand command);
     MatchOutcome? Find(string matchId, long sequence);
+    RestartStatus Restart(string matchId);
 }
 
 /// <summary>Один владелец фиксированного набора матчей. Сессии наружу не выдаются.</summary>
 public sealed class MatchLifecycle : IMatchEndpoint, IDisposable
 {
     private readonly GameServer _server;
+    private readonly object _lifecycle = new();
     private int _closing;
 
     public MatchLifecycle(IEnumerable<Func<IGameEventSink, GameBuilder>> factories, int workers = 2)
@@ -30,6 +33,7 @@ public sealed class MatchLifecycle : IMatchEndpoint, IDisposable
         }
 
         _server = new GameServer(new HashGameRouter(workers)) { Inboxes = matches };
+        _server.UseRestartFactory((_, _, id) => matches[id].Build());
         foreach (var inbox in matches.Values)
         {
             _server.Attach(inbox.Game);
@@ -55,11 +59,25 @@ public sealed class MatchLifecycle : IMatchEndpoint, IDisposable
     public MatchOutcome? Find(string matchId, long sequence) =>
         _server.Inboxes.GetValueOrDefault(matchId)?.Find(sequence);
 
+    public RestartStatus Restart(string matchId)
+    {
+        // SoftStop не должен обходить реестр между Detach и Attach.
+        lock (_lifecycle)
+        {
+            return _closing != 0
+                ? RestartStatus.Conflict
+                : _server.Inboxes.GetValueOrDefault(matchId)?.Restart(_server) ?? RestartStatus.NotFound;
+        }
+    }
+
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _closing, 1) == 0)
+        lock (_lifecycle)
         {
-            _server.SoftStop();
+            if (Interlocked.Exchange(ref _closing, 1) == 0)
+            {
+                _server.SoftStop();
+            }
         }
     }
 }
