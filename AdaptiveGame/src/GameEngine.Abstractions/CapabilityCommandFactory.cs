@@ -22,3 +22,9 @@ public interface ICapabilityParameterDeclaration
 {
     IReadOnlyList<string> ParameterNames { get; }
 }
+
+/// <summary>Проверяет именованные аргументы после целевого объекта без создания команды.</summary>
+public interface ICapabilityArgumentValidator
+{
+    string? ValidateArguments(IReadOnlyDictionary<string, object?> arguments);
+}
