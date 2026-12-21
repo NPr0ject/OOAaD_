@@ -55,12 +55,21 @@ public sealed class MatchLifecycle : IMatchEndpoint, IDisposable
         _server.Start();
     }
 
-    public string StartLobbyMatch(LobbyPair pair, string rulesHash,
+    public string GetProfileRulesHash(string profileId)
+    {
+        lock (_lifecycle)
+        {
+            return RequireProfile(profileId).Hash;
+        }
+    }
+
+    public string StartLobbyMatch(LobbyPair pair, string profileId,
         Func<string, IGameEventSink, GameBuilder> create, Action<GameBuildResult> beforeStart)
     {
         lock (_lifecycle)
         {
-            if (_closing != 0 || pair.RulesHash != rulesHash || pair.First == pair.Second)
+            var profile = RequireProfile(profileId);
+            if (_closing != 0 || pair.RulesHash != profile.Hash || pair.First == pair.Second)
             {
                 throw new InvalidOperationException("Lobby cannot start with this profile.");
             }
@@ -74,8 +83,16 @@ public sealed class MatchLifecycle : IMatchEndpoint, IDisposable
                 // Имя файла демонстрации может совпасть с номером лобби.
                 id = "_" + id;
             }
-            var inbox = new MatchInbox(events => create(id, events), pair, beforeStart);
-            if (inbox.Game.Definition.Id != id || !_matches.TryAdd(id, inbox))
+            var inbox = new MatchInbox(events => create(id, events), pair, game =>
+            {
+                if (game.Definition.Id != id || !MatchesProfile(game.Definition, profile))
+                {
+                    throw new InvalidOperationException("Prepared match does not match the lobby profile.");
+                }
+
+                beforeStart(game);
+            });
+            if (!_matches.TryAdd(id, inbox))
             {
                 throw new InvalidOperationException("Invalid match ID.");
             }
@@ -91,6 +108,25 @@ public sealed class MatchLifecycle : IMatchEndpoint, IDisposable
                 throw;
             }
         }
+    }
+
+    private GameDefinition RequireProfile(string profileId) =>
+        _matches.TryGetValue(profileId, out var inbox) && inbox.Players is null
+            ? inbox.Game.Definition
+            : throw new InvalidOperationException("Unknown lobby profile.");
+
+    private static bool MatchesProfile(GameDefinition candidate, GameDefinition profile)
+    {
+        // The match has its own ID, but the definition must retain the selected rules.
+        var comparable = new GameDefinition(profile.Id, candidate.Teams, candidate.ObjectTypes,
+            candidate.Capabilities, candidate.InitialObjects, candidate.BehaviorFingerprint);
+        var capabilities = candidate.Capabilities.ToDictionary(capability => capability.Key, StringComparer.Ordinal);
+        return comparable.Hash == profile.Hash && candidate.Teams.SequenceEqual(profile.Teams) &&
+            profile.Capabilities.All(expected =>
+                capabilities.TryGetValue(expected.Key, out var actual) &&
+                (expected.ParameterNames is { } names
+                    ? actual.ParameterNames is { } actualNames && names.SequenceEqual(actualNames, StringComparer.Ordinal)
+                    : actual.ParameterNames is null));
     }
 
     public bool CanAccess(string matchId, string accountId)

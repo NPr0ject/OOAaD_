@@ -58,15 +58,16 @@ public static class MatchHttp
             StringComparer.Ordinal);
         var builder = WebApplication.CreateBuilder(hostArgs.ToArray());
         ConfigureLocalBinding(builder);
-        var primary = profiles[Path.GetFileNameWithoutExtension(files[0])];
+        var primaryId = Path.GetFileNameWithoutExtension(files[0]);
+        var primary = profiles[primaryId];
         builder.Services.AddSingleton(_ => new MatchLifecycle(profiles.Select(p =>
             new Func<IGameEventSink, GameBuilder>(events => p.Value.Create(p.Key, events)))));
         builder.Services.AddSingleton<IMatchEndpoint>(services => services.GetRequiredService<MatchLifecycle>());
         builder.Services.AddSingleton(services =>
         {
             var matches = services.GetRequiredService<MatchLifecycle>();
-            return new MatchmakingQueue(primary.Definition.Hash, pair =>
-                matches.StartLobbyMatch(pair, primary.Definition.Hash, primary.Create, game =>
+            return new MatchmakingQueue(matches.GetProfileRulesHash(primaryId), pair =>
+                matches.StartLobbyMatch(pair, primaryId, primary.Create, game =>
                 {
                     var events = game.Session.Events;
                     new SelectModeCommand(game.World, events, primary.Definition.Id).Execute();

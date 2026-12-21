@@ -12,21 +12,52 @@ public sealed class MatchmakingQueueTests
     {
         static GameBuilder Create(string id, IGameEventSink events) =>
             new GameBuilder(id, AdapterFactoryBuilder.Create(), events).WithTeam("Red");
-        using var server = new MatchLifecycle([events => Create("lobby-1", events)]);
-        var pair = new LobbyPair(1, "v1", "a", "b");
+        const string profileId = "lobby-1";
+        using var server = new MatchLifecycle([events => Create(profileId, events)]);
+        var pair = new LobbyPair(1, server.GetProfileRulesHash(profileId), "a", "b");
         var starts = 0;
         void Initialize(GameBuildResult game) => starts++;
-        Assert.Throws<InvalidOperationException>(() => server.StartLobbyMatch(pair, "v2", Create, Initialize));
         Assert.Throws<InvalidOperationException>(() =>
-            server.StartLobbyMatch(pair, "v1", Create, _ => throw new InvalidOperationException("failed setup")));
-        var id = server.StartLobbyMatch(pair, "v1", Create, Initialize);
+            server.StartLobbyMatch(pair with { RulesHash = "other" }, profileId, Create, Initialize));
+        Assert.Throws<InvalidOperationException>(() =>
+            server.StartLobbyMatch(pair, profileId, Create, _ => throw new InvalidOperationException("failed setup")));
+        var id = server.StartLobbyMatch(pair, profileId, Create, Initialize);
         Assert.NotEqual("lobby-1", id);
-        Assert.Equal(id, server.StartLobbyMatch(pair, "v1", Create, Initialize));
+        Assert.Equal(id, server.StartLobbyMatch(pair, profileId, Create, Initialize));
         Assert.Equal(1, starts);
         Assert.True(server.CanAccess("lobby-1", "other"));
         Assert.False(server.CanAccess(id, "other"));
         Assert.True(server.CanAccess(id, "a"));
         Assert.True(server.CanAccess(id, "b"));
+    }
+
+    [Fact]
+    public void Mismatched_factory_is_rejected_before_publication_and_the_lobby_can_retry()
+    {
+        static GameBuilder Create(string id, IGameEventSink events, string version) =>
+            new GameBuilder(id, AdapterFactoryBuilder.Create(), events).WithTeam("Red").WithBehaviorFingerprint(version);
+        const string profileId = "selected";
+        using var server = new MatchLifecycle([events => Create(profileId, events, "v1")]);
+        var starts = 0;
+        var version = "v2";
+        var queue = new MatchmakingQueue(server.GetProfileRulesHash(profileId), pair =>
+            server.StartLobbyMatch(pair, profileId, (id, events) => Create(id, events, version), _ => starts++));
+        queue.Join("a");
+        queue.Join("b");
+        var lobby = queue.Invitation("a")!.LobbyId;
+        Assert.Null(queue.Accept("a", lobby));
+        var error = Assert.Throws<LobbyStartException>(() => queue.Accept("b", lobby));
+        Assert.Contains("does not match", Assert.IsType<InvalidOperationException>(error.InnerException).Message);
+        Assert.Equal(new LobbyInvitation(lobby, true, false), queue.Invitation("a"));
+        Assert.False(server.CanAccess($"lobby-{lobby}", "a"));
+        Assert.Equal(0, starts);
+
+        version = "v1";
+        Assert.NotNull(queue.Accept("b", lobby));
+        Assert.Null(queue.Accept("b", lobby));
+        var matchId = Assert.IsType<string>(queue.Invitation("a")!.MatchId);
+        Assert.True(server.CanAccess(matchId, "a"));
+        Assert.Equal(1, starts);
     }
 
     [Fact]
