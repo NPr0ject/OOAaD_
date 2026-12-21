@@ -9,6 +9,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Identity.EntityFrameworkCore" Version="8.0.32" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="8.0.32" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\GameEngine.Abstractions\GameEngine.Abstractions.csproj" />
     <ProjectReference Include="..\GameEngine.Adapters\GameEngine.Adapters.csproj" />
     <ProjectReference Include="..\GameEngine.IoC\GameEngine.IoC.csproj" />
