@@ -52,7 +52,7 @@ public sealed class GameHttpRuntime
 
     private GameBuildResult BuildMatch(string gameId)
     {
-        var compiled = new DslCompiler(MovementPolicies.Bindings).Compile(_source);
+        var compiled = new DslCompiler(ArenaPolicies.Bindings).Compile(_source);
         var adapters = AdapterFactoryBuilder.Create(typeof(MovementPolicies).Assembly);
         return new GameBuilder(gameId, adapters, new InMemoryGameEventSink())
             .WithCompiledGame(compiled)

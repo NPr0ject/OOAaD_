@@ -10,7 +10,7 @@ using GameEngine.Runtime;
 var dslFiles = GetDslFiles(args);
 if (dslFiles.Count > 0)
 {
-    var compiler = new DslCompiler(MovementPolicies.Bindings);
+    var compiler = new DslCompiler(ArenaPolicies.Bindings);
     var leagueFile = args.SingleOrDefault(arg => arg.StartsWith("--league=", StringComparison.Ordinal));
     var league = leagueFile is null ? null :
         new MatchLeague(new LeagueRules(File.ReadAllText(leagueFile["--league=".Length..])));
