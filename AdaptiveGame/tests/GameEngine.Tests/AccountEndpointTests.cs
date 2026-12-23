@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using GameEngine.Http;
 using GameEngine.Server;
 using Microsoft.Data.Sqlite;
@@ -9,6 +10,80 @@ namespace GameEngine.Tests;
 
 public sealed class AccountEndpointTests
 {
+    [Fact]
+    public async Task Server_modes_isolate_players_and_start_the_exact_selected_profile()
+    {
+        var directory = Directory.CreateTempSubdirectory("adaptive-modes-");
+        var databasePath = Path.Combine(directory.FullName, "accounts.db");
+        var games = Path.Combine(AppContext.BaseDirectory, "games");
+        const string queue = "/api/matchmaking/queue/me";
+        const string modes = "/api/matchmaking/modes";
+        const string invite = queue + "/invitation";
+        const string tracks = queue + "?mode=movement-tracks";
+        const string password = "Strong-Test-42!";
+        try
+        {
+            await using var app = await AccountHttp.BuildAsync(["--accounts", "--server",
+                "--file", Path.Combine(games, "movement-heading.game"),
+                "--file", Path.Combine(games, "movement-tracks.game"),
+                "--Accounts:DatabasePath", databasePath, "--urls", "http://127.0.0.1:0"]);
+            await app.StartAsync();
+            var root = new Uri(Assert.Single(app.Urls));
+            using var first = new HttpClient { BaseAddress = root };
+            using var second = new HttpClient { BaseAddress = root };
+            Assert.Equal(HttpStatusCode.Unauthorized, (await first.GetAsync(modes)).StatusCode);
+            foreach (var (client, email) in new[] { (first, "a@example.test"), (second, "b@example.test") })
+            {
+                await ExpectPost(client, "register", email, password, HttpStatusCode.Created);
+                await ExpectPost(client, "login", email, password, HttpStatusCode.NoContent);
+            }
+            var catalog = await first.GetFromJsonAsync<JsonElement>(modes);
+            Assert.Equal("movement-heading", catalog.GetProperty("defaultMode").GetString());
+            var profiles = catalog.GetProperty("modes").EnumerateArray().ToDictionary(
+                item => item.GetProperty("name").GetString()!, item => item.GetProperty("profile").GetString());
+            Assert.Equal("heading", profiles["movement-heading"]);
+            Assert.Equal("tracks", profiles["movement-tracks"]);
+            Assert.Equal(HttpStatusCode.BadRequest, (await first.PutAsync(queue + "?mode=missing", null)).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await first.PutAsync(queue, null)).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await second.PutAsync(tracks + "&rulesHash=ignored", null)).StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, (await first.GetAsync(invite)).StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, (await second.GetAsync(invite)).StatusCode);
+            Assert.Equal(HttpStatusCode.Conflict, (await first.PutAsync(tracks, null)).StatusCode);
+            Assert.Equal(HttpStatusCode.NoContent, (await first.DeleteAsync(queue)).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await first.PutAsync(tracks, null)).StatusCode);
+            var lobby = Assert.IsType<LobbyInvitation>(await first.GetFromJsonAsync<LobbyInvitation>(invite));
+            Assert.Equal("movement-tracks", lobby.Mode);
+            Assert.Equal(HttpStatusCode.Conflict, (await second.PutAsync(queue, null)).StatusCode);
+            Assert.Equal(lobby, await second.GetFromJsonAsync<LobbyInvitation>(invite));
+            var accept = $"{invite}/{lobby.LobbyId}";
+            Assert.Equal(HttpStatusCode.OK, (await first.PutAsync(accept, null)).StatusCode);
+            using var confirmation = await second.PutAsync(accept, null);
+            var ready = Assert.IsType<LobbyInvitation>(await confirmation.Content.ReadFromJsonAsync<LobbyInvitation>());
+            Assert.Equal(lobby.Mode, ready.Mode);
+            Assert.True(ready.Ready);
+            var commands = $"/api/matches/{ready.MatchId}/commands";
+            using var post = await first.PostAsJsonAsync(commands, new MatchCommand("Movement", "red", "one"));
+            Assert.Equal(HttpStatusCode.Accepted, post.StatusCode);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            MatchOutcome? result;
+            do
+            {
+                await Task.Delay(10, timeout.Token);
+                result = await second.GetFromJsonAsync<MatchOutcome>(commands + "/1", timeout.Token);
+                Assert.NotNull(result);
+            } while (result.Status == "Accepted");
+            Assert.Equal("Applied", result.Status);
+            var position = Assert.IsType<JsonElement>(result.Properties!["Position"]);
+            Assert.Equal(6, position.GetProperty("x").GetDouble());
+            Assert.Equal(0, position.GetProperty("y").GetDouble());
+            await app.StopAsync();
+        }
+        finally
+        {
+            RemoveDatabase(directory, databasePath);
+        }
+    }
+
     [Fact]
     public async Task Combined_host_keeps_loopback_and_requires_a_confirmed_session_for_matches()
     {
@@ -117,8 +192,9 @@ public sealed class AccountEndpointTests
             Assert.Equal(HttpStatusCode.NotFound, (await outsider.PutAsync($"{accept}?accountId={owner.Id}", null)).StatusCode);
             Assert.Equal(HttpStatusCode.OK, (await first.PutAsync(accept, null)).StatusCode);
             Assert.Equal(HttpStatusCode.OK, (await first.PutAsync(accept, null)).StatusCode);
-            Assert.Equal(new LobbyInvitation(current.LobbyId, true, false), await first.GetFromJsonAsync<LobbyInvitation>(invite));
-            Assert.Equal(new LobbyInvitation(current.LobbyId, false, false), await second.GetFromJsonAsync<LobbyInvitation>(invite));
+            Assert.Equal("movement-heading", current.Mode);
+            Assert.Equal(current with { Accepted = true }, await first.GetFromJsonAsync<LobbyInvitation>(invite));
+            Assert.Equal(current, await second.GetFromJsonAsync<LobbyInvitation>(invite));
             var responses = await Task.WhenAll(second.PutAsync(accept, null), second.PutAsync(accept, null));
             Assert.All(responses, response => Assert.Equal(HttpStatusCode.OK, response.StatusCode));
             var ready = Assert.IsType<LobbyInvitation>(await responses[0].Content.ReadFromJsonAsync<LobbyInvitation>());
