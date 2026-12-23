@@ -213,7 +213,7 @@ public static class MatchHttp
     }
 
     private static MatchProfile Prepare(string path) =>
-        new(new DslCompiler(MovementPolicies.Bindings).CompileFile(path));
+        new(new DslCompiler(ArenaPolicies.Bindings).CompileFile(path));
 
     private sealed record MatchProfile(CompiledGame Compiled)
     {

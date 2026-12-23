@@ -1,0 +1,23 @@
+game "arena-fire"
+team Red
+team Blue
+
+object Unit {
+    team: Red
+    property Position: Vector2 = (0, 0)
+    property Velocity: Vector2 = (1, 0)
+    property Ammo: Number = 2
+    property ReloadTicks: Number = 2
+}
+
+object Opponent {
+    team: Blue
+    property Position: Vector2 = (10, 0)
+    property ReloadTicks: Number = 2
+}
+
+initial "red": Unit
+initial "blue": Opponent
+capability "Fire" = "shot.paid.v1" on Unit
+capability "Pulse" = "shot.free.v1" on Opponent
+capability "ReverseCourse" = "reverse.v1" on Unit
