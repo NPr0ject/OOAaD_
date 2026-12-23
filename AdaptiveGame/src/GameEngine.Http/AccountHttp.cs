@@ -8,9 +8,13 @@ using Microsoft.EntityFrameworkCore;
 
 namespace GameEngine.Http;
 
+public sealed record MatchmakingOptions(IPlayerRatingReader? Ratings = null,
+    IRatingWindowPolicy? Window = null, TimeProvider? Clock = null);
+
 public static class AccountHttp
 {
-    public static async Task<WebApplication> BuildAsync(string[] args, IAccountConfirmationMail? confirmationMail = null)
+    public static async Task<WebApplication> BuildAsync(string[] args, IAccountConfirmationMail? confirmationMail = null,
+        MatchmakingOptions? matchmaking = null)
     {
         var withMatches = args.Contains("--server");
         if (!withMatches && args.Contains("--file"))
@@ -19,7 +23,7 @@ public static class AccountHttp
         }
 
         var hostArgs = args.Where(arg => arg != "--accounts").ToArray();
-        var builder = withMatches ? MatchHttp.CreateBuilder(hostArgs) : WebApplication.CreateBuilder(hostArgs);
+        var builder = withMatches ? MatchHttp.CreateBuilder(hostArgs, matchmaking) : WebApplication.CreateBuilder(hostArgs);
         if (!withMatches)
         {
             MatchHttp.ConfigureLocalBinding(builder);

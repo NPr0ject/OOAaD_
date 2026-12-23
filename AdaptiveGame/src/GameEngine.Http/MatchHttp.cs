@@ -28,7 +28,7 @@ public static class MatchHttp
         return app;
     }
 
-    internal static WebApplicationBuilder CreateBuilder(string[] args)
+    internal static WebApplicationBuilder CreateBuilder(string[] args, MatchmakingOptions? matchmaking = null)
     {
         if (args.Contains("--accounts"))
         {
@@ -86,7 +86,7 @@ public static class MatchHttp
                         game.Definition.Teams.Select(team => team.Name).ToArray()).Execute();
                     new StartLobbyCommand(game.World, events).Execute();
                 });
-            }, defaultMode);
+            }, defaultMode, matchmaking?.Ratings, matchmaking?.Window, matchmaking?.Clock);
         });
         return builder;
     }

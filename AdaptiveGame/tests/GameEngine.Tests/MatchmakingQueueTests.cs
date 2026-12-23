@@ -7,6 +7,74 @@ namespace GameEngine.Tests;
 
 public sealed class MatchmakingQueueTests
 {
+    private sealed class Clock : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = DateTimeOffset.UnixEpoch;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private sealed class Ratings(Dictionary<string, int> values) : IPlayerRatingReader
+    {
+        public int? GetRating(string accountId) => values.TryGetValue(accountId, out var value) ? value : null;
+    }
+
+    [Fact]
+    public void Polling_pairs_only_after_both_windows_expand_and_rejoining_keeps_the_ticket()
+    {
+        var clock = new Clock();
+        var values = new Dictionary<string, int> { ["b"] = 1150 };
+        var queue = new MatchmakingQueue(ratings: new Ratings(values), timeProvider: clock);
+        queue.TryJoinMode("a", "m", "v1");
+        clock.Now = clock.Now.AddSeconds(30);
+        var number = queue.TryJoinMode("b", "m", "v1");
+        Assert.Null(queue.Invitation("a"));
+        values["b"] = 2000;
+        clock.Now = clock.Now.AddSeconds(29);
+        Assert.Equal(number, queue.TryJoinMode("b", "m", "v1"));
+        Assert.Null(queue.Invitation("b"));
+        clock.Now = clock.Now.AddSeconds(1);
+        var invitation = Assert.IsType<LobbyInvitation>(queue.Invitation("a"));
+        Assert.Equal(invitation, queue.Invitation("b"));
+        queue.Leave("b");
+        queue.TryJoinMode("b", "m", "v1");
+        Assert.Null(queue.Invitation("b"));
+    }
+
+    [Fact]
+    public void Oldest_compatible_pair_wins_even_with_an_incompatible_head_and_a_closer_newcomer()
+    {
+        var ratings = new Ratings(new() { ["head"] = 1800, ["c"] = 1100, ["d"] = 1001 });
+        var queue = new MatchmakingQueue(ratings: ratings, timeProvider: new Clock());
+        foreach (var id in new[] { "head", "b", "c", "d" })
+        {
+            queue.Join(id, "v1");
+        }
+        var pair = Assert.IsType<LobbyPair>(queue.TryPair("v1"));
+        Assert.Equal(("b", "c"), (pair.First, pair.Second));
+        Assert.Null(queue.TryPair("v1"));
+        queue.Join("e", "v1");
+        var next = Assert.IsType<LobbyPair>(queue.TryPair("v1"));
+        Assert.Equal(("d", "e"), (next.First, next.Second));
+    }
+
+    private sealed class ExactRating : IRatingWindowPolicy
+    {
+        public long MaxDifference(TimeSpan waited) => 0;
+    }
+
+    [Fact]
+    public void Default_mode_honors_injected_policy()
+    {
+        var queue = new MatchmakingQueue("v1", ratings: new Ratings(new() { ["b"] = 1001 }),
+            ratingWindow: new ExactRating());
+        queue.Join("a");
+        queue.Join("b");
+        Assert.Null(queue.Invitation("a"));
+        queue.Join("c");
+        Assert.NotNull(queue.Invitation("a"));
+        Assert.Equal(queue.Invitation("a"), queue.Invitation("c"));
+    }
+
     [Fact]
     public void Same_hash_does_not_mix_modes_and_leave_repairs_the_non_default_pair()
     {
