@@ -96,6 +96,7 @@ public static class MatchHttp
         // Запуск и проверка уникальности ID до приёма первого запроса.
         _ = app.Services.GetRequiredService<IMatchEndpoint>();
         var matches = app.MapGroup("/api/matches/{matchId}");
+        var accountKey = new object();
         if (requireAccount)
         {
             matches.RequireAuthorization();
@@ -110,17 +111,19 @@ public static class MatchHttp
                 {
                     return Results.NotFound();
                 }
+                http.Items[accountKey] = account.Id;
                 http.Response.Headers.CacheControl = "no-store";
                 return await next(context);
             });
         }
-        matches.MapPost("/commands", (string matchId, MatchRequest request, IMatchEndpoint endpoint) =>
+        matches.MapPost("/commands", (string matchId, MatchRequest request,
+            HttpContext http, IMatchEndpoint endpoint) =>
         {
             if (!request.TryRead(out var command))
             {
                 return Results.BadRequest(new { status = "RejectedInvalid", error = "Invalid arguments." });
             }
-            var receipt = endpoint.Submit(matchId, command);
+            var receipt = endpoint.Submit(matchId, command, http.Items[accountKey] as string);
             if (receipt is null)
             {
                 return Results.NotFound();
