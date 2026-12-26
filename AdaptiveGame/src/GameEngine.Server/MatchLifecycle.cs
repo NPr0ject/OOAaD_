@@ -159,6 +159,23 @@ public sealed class MatchLifecycle : IMatchEndpoint, IDisposable
     public MatchOutcome? Find(string matchId, long sequence) =>
         _server.Inboxes.GetValueOrDefault(matchId)?.Find(sequence);
 
+    /// <summary>
+    /// Передача матча другому воркеру внутри работающего сервера: порядок
+    /// очереди сохраняется, у матча в любой момент один исполнитель.
+    /// </summary>
+    public HandoffStatus Handoff(string matchId, int workerId)
+    {
+        lock (_lifecycle)
+        {
+            return _closing != 0
+                ? HandoffStatus.NotRunning
+                : _server.Handoff(matchId, workerId);
+        }
+    }
+
+    /// <summary>Номер воркера, за которым закреплён матч; -1, если матч снят.</summary>
+    public int PlacementOf(string matchId) => _server.PlacementOf(matchId);
+
     public RestartStatus Restart(string matchId)
     {
         // SoftStop не должен обходить реестр между Detach и Attach.
