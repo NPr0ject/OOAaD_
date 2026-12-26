@@ -35,9 +35,8 @@ public sealed class GameItemPropertyAccessor : IGameItemPropertyAccessor
 
     public void Write(IGameItem item, PropertyKey key, object? value)
     {
-        if (_registry.TryResolveWriter(key, out var strategy))
+        if (TryWrite(item, key, value))
         {
-            strategy.Write(item, key, value);
             return;
         }
 

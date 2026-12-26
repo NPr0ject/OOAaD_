@@ -69,12 +69,7 @@ public sealed class DispatchProxyAdapterFactory : IAdapterFactory
         string methodName,
         out IAdapterMethodHandler handler)
     {
-        if (_methodHandlers.TryGetValue((contractType.FullName!, methodName), out handler!))
-        {
-            return true;
-        }
-
-        foreach (var contract in contractType.GetInterfaces())
+        foreach (var contract in EnumerateContracts(contractType))
         {
             if (_methodHandlers.TryGetValue((contract.FullName!, methodName), out handler!))
             {
@@ -84,5 +79,13 @@ public sealed class DispatchProxyAdapterFactory : IAdapterFactory
 
         handler = null!;
         return false;
+    }
+    private static IEnumerable<Type> EnumerateContracts(Type contract)
+    {
+        yield return contract;
+        foreach (var inherited in contract.GetInterfaces())
+        {
+            yield return inherited;
+        }
     }
 }
