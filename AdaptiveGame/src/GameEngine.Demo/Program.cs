@@ -11,19 +11,30 @@ var dslFiles = GetDslFiles(args);
 if (dslFiles.Count > 0)
 {
     var compiler = new DslCompiler(MovementPolicies.Bindings);
+    var leagueFile = args.SingleOrDefault(arg => arg.StartsWith("--league=", StringComparison.Ordinal));
+    var league = leagueFile is null ? null :
+        new MatchLeague(new LeagueRules(File.ReadAllText(leagueFile["--league=".Length..])));
     var games = new List<(GameBuildResult Game, InMemoryGameEventSink Log)>();
 
     foreach (var dslFile in dslFiles)
     {
-        var compiled = compiler.CompileFile(dslFile);
         var log = new InMemoryGameEventSink();
         var matchAdapters = AdapterFactoryBuilder.Create(typeof(MovementPolicies).Assembly);
-        var game = new GameBuilder(compiled.Definition.Id, matchAdapters, log)
-            .WithCompiledGame(compiled)
-            .BuildAndStart();
+        GameBuildResult game;
+        if (league is null)
+        {
+            var compiled = compiler.CompileFile(dslFile);
+            game = new GameBuilder(compiled.Definition.Id, matchAdapters, log)
+                .WithCompiledGame(compiled)
+                .BuildAndStart();
+        }
+        else
+        {
+            game = league.StartMatch(compiler, File.ReadAllText(dslFile), matchAdapters, log);
+        }
         games.Add((game, log));
 
-        Console.WriteLine($"Loaded '{compiled.Definition.Id}' from {dslFile}");
+        Console.WriteLine($"Loaded '{game.Definition.Id}' from {dslFile}");
         Console.WriteLine($"Scope: {game.Scope.Id}");
         Console.WriteLine($"Objects: {game.World.Objects.Count}; status={game.World.Status}");
 

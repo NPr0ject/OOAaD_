@@ -258,9 +258,14 @@ public sealed class GameSession
                     // Если capability не объявила имена, поведение прежнее.
                     var capability = Definition.Capabilities.FirstOrDefault(candidate =>
                         string.Equals(candidate.Key, envelope.CommandKey, StringComparison.Ordinal));
+                    if (capability is null)
+                    {
+                        throw new CommandRejectedException($"Unknown capability '{envelope.CommandKey}'.");
+                    }
+
                     var resolved = Scope.Resolve(
                         envelope.CommandKey,
-                        envelope.ToArguments(capability?.ParameterNames));
+                        envelope.ToArguments(capability.ParameterNames));
                     var command = resolved as ICommand
                         ?? throw new InvalidOperationException(
                             $"Dependency '{envelope.CommandKey}' did not resolve to {nameof(ICommand)}.");

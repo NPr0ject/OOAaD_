@@ -14,7 +14,8 @@ internal static class DslCallValidator
         DslGame game,
         IReadOnlyDictionary<string, DslCommandDefinition> commands,
         IReadOnlyDictionary<string, DslObject> objects,
-        IReadOnlyDictionary<string, DslInterface> interfaces)
+        IReadOnlyDictionary<string, DslInterface> interfaces,
+        IReadOnlySet<string>? denied)
     {
         var complete = new HashSet<string>(StringComparer.Ordinal);
         var active = new HashSet<string>(StringComparer.Ordinal);
@@ -32,7 +33,8 @@ internal static class DslCallValidator
 
         // Сначала проверяем публичные входы, чтобы цепочка не зависела от порядка объявлений.
         var entries = game.Capabilities.Where(c => c.PolicyTarget is null)
-            .Select(c => commands[c.CommandName]);
+            .Select(c => commands[c.CommandName]).ToArray();
+        var entryNames = entries.Select(command => command.Name).ToHashSet(StringComparer.Ordinal);
         foreach (var root in entries.Concat(game.Commands))
         {
             if (complete.Contains(root.Name))
@@ -40,6 +42,7 @@ internal static class DslCallValidator
                 continue;
             }
 
+            var reachable = entryNames.Contains(root.Name);
             Enter(root);
             while (path.TryPeek(out var frame))
             {
@@ -58,6 +61,11 @@ internal static class DslCallValidator
                     var target = root.Parameters.FirstOrDefault()?.TypeName ?? "no target";
                     return new DslValidationException(
                         $"{game.Name} ({target}): {string.Join(" -> ", chain)}. {reason}", call.Line);
+                }
+
+                if (reachable && denied?.Contains(call.Name) == true)
+                {
+                    throw Error($"League forbids command '{call.Name}'.");
                 }
 
                 if (!commands.TryGetValue(call.Name, out var callee))

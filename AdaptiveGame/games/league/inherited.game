@@ -1,0 +1,7 @@
+game "inherited"
+team Red
+team Blue
+object A implements Mobile { team: Red property Position: Vector2 = (0, 0) }
+object B implements Mobile { team: Blue property Position: Vector2 = (0, 0) }
+initial "red": A
+initial "blue": B
