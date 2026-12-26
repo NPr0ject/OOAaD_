@@ -1,6 +1,28 @@
 # Run with pwsh. Count syntax nodes in the working copies of tracked C# files.
 param([switch]$ByFile)
 $ErrorActionPreference = 'Stop'
+
+# Roslyn нужен для разбора C#. В pwsh 7 он может отсутствовать по умолчанию
+# (например, на CI-раннерах): загрузим его явно из $PSHOME или из dotnet SDK.
+if (-not ('Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree' -as [type])) {
+    $candidates = @()
+    if ($env:DOTNET_ROOT) { $candidates += (Get-ChildItem "$env:DOTNET_ROOT/sdk" -Directory -ErrorAction SilentlyContinue) }
+    $dotnet = Get-Command dotnet -ErrorAction SilentlyContinue
+    if ($dotnet) { $candidates += (Get-ChildItem (Join-Path (Split-Path $dotnet.Source) 'sdk') -Directory -ErrorAction SilentlyContinue) }
+    $roslynDlls = @(
+        foreach ($sdkDir in ($candidates | Sort-Object Name -Descending)) {
+            Get-ChildItem (Join-Path $sdkDir.FullName 'Roslyn\bincore') -Filter 'Microsoft.CodeAnalysis*.dll' -ErrorAction SilentlyContinue
+        }
+    )
+    $loaded = $false
+    foreach ($dll in @($roslynDlls | Where-Object Name -like 'Microsoft.CodeAnalysis.dll') +
+             @($roslynDlls | Where-Object Name -like 'Microsoft.CodeAnalysis.CSharp.dll')) {
+        try { Add-Type -Path $dll.FullName; $loaded = $true } catch { }
+        if ('Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree' -as [type]) { $loaded = $true; break }
+    }
+    if (-not $loaded) { throw 'Microsoft.CodeAnalysis.CSharp не найден: установите dotnet SDK или запустите под pwsh с Roslyn' }
+}
+
 Push-Location "$PSScriptRoot/.."
 try {
     $paths = git ls-files -- 'src/*.cs'
