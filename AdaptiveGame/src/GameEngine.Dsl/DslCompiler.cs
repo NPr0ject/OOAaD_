@@ -189,31 +189,20 @@ public sealed class DslCompiler
         IReadOnlyDictionary<string, DslObject> objects,
         IReadOnlyDictionary<string, DslInterface> interfaces)
     {
-        if (objects.TryGetValue(typeName, out var @object))
+        bool Matches(DslProperty property) =>
+            string.Equals(property.Name, propertyName, StringComparison.OrdinalIgnoreCase);
+
+        bool DeclaredBy(string name) =>
+            interfaces.TryGetValue(name, out var contract) && contract.Properties.Any(Matches);
+
+        if (!objects.TryGetValue(typeName, out var definition))
         {
-            if (@object.Properties.Any(p =>
-                    string.Equals(p.Name, propertyName, StringComparison.OrdinalIgnoreCase)) ||
-                string.Equals(propertyName, "Team", StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-
-            foreach (var interfaceName in @object.Implements)
-            {
-                if (interfaces.TryGetValue(interfaceName, out var @interface) &&
-                    @interface.Properties.Any(p =>
-                        string.Equals(p.Name, propertyName, StringComparison.OrdinalIgnoreCase)))
-                {
-                    return true;
-                }
-            }
-
-            return false;
+            return DeclaredBy(typeName);
         }
 
-        return interfaces.TryGetValue(typeName, out var contract) &&
-               contract.Properties.Any(p =>
-                   string.Equals(p.Name, propertyName, StringComparison.OrdinalIgnoreCase));
+        return definition.Properties.Any(Matches) ||
+               string.Equals(propertyName, "Team", StringComparison.OrdinalIgnoreCase) ||
+               definition.Implements.Any(DeclaredBy);
     }
 
     private CompiledGame CompileValidated(DslGame game, string behaviorFingerprint)
