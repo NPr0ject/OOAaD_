@@ -70,6 +70,13 @@ public static class MatchHttp
         });
         app.MapGet(commands + "/{sequence:long}", (string matchId, long sequence, IMatchEndpoint endpoint) =>
             endpoint.Find(matchId, sequence) is { } outcome ? Results.Ok(outcome) : Results.NotFound());
+        app.MapPost("/api/matches/{matchId}/restart", (string matchId, IMatchEndpoint endpoint) =>
+            endpoint.Restart(matchId) switch
+            {
+                RestartStatus.Restarted => Results.NoContent(),
+                RestartStatus.NotFound => Results.NotFound(),
+                _ => Results.Conflict()
+            });
         return app;
     }
 
@@ -140,7 +147,7 @@ public static class MatchHttp
     {
         var game = new DslCompiler(MovementPolicies.Bindings).CompileFile(path);
         var id = Path.GetFileNameWithoutExtension(path);
-        var adapters = AdapterFactoryBuilder.Create(typeof(MovementPolicies).Assembly);
-        return events => new GameBuilder(id, adapters, events).WithCompiledGame(game);
+        return events => new GameBuilder(id, AdapterFactoryBuilder.Create(typeof(MovementPolicies).Assembly),
+            events).WithCompiledGame(game);
     }
 }
