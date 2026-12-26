@@ -11,9 +11,11 @@ public sealed class LobbyStartException(Exception cause) : Exception("Match coul
 
 /// <summary>Одна заявка на игрока. Номер фиксирует порядок входа в пределах процесса.</summary>
 public sealed class MatchmakingQueue(string? defaultRulesHash = null, Func<LobbyPair, string>? start = null,
-    string? defaultMode = null)
+    string? defaultMode = null, IPlayerRatingReader? ratings = null,
+    IRatingWindowPolicy? ratingWindow = null, TimeProvider? timeProvider = null)
 {
-    private sealed record Ticket(long Number, string AccountId, string? RulesHash, string? Mode)
+    private sealed record Ticket(long Number, string AccountId, string? RulesHash, string? Mode,
+        int Rating, DateTimeOffset JoinedAt)
     {
         public LobbyPair? Lobby { get; set; }
         public bool Accepted { get; set; }
@@ -21,6 +23,8 @@ public sealed class MatchmakingQueue(string? defaultRulesHash = null, Func<Lobby
 
     private readonly Dictionary<string, Ticket> _tickets = new(StringComparer.Ordinal);
     private readonly Dictionary<string, LobbyInvitation> _ready = new(StringComparer.Ordinal);
+    private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
+    private readonly IRatingWindowPolicy _window = ratingWindow ?? new ExpandingRatingWindowPolicy();
     private long _lastIssued;
     private long _lastLobby;
 
@@ -45,7 +49,15 @@ public sealed class MatchmakingQueue(string? defaultRulesHash = null, Func<Lobby
             {
                 return ready;
             }
-            return _tickets.TryGetValue(accountId, out var ticket) && ticket.Lobby is { } lobby
+            if (!_tickets.TryGetValue(accountId, out var ticket))
+            {
+                return null;
+            }
+            if (ticket.Lobby is null && ticket.RulesHash is { } rulesHash)
+            {
+                PairWaiting(rulesHash, ticket.Mode, ticket);
+            }
+            return ticket.Lobby is { } lobby
                 ? new LobbyInvitation(lobby.Id, ticket.Accepted, false) { Mode = lobby.Mode }
                 : null;
         }
@@ -82,7 +94,8 @@ public sealed class MatchmakingQueue(string? defaultRulesHash = null, Func<Lobby
         {
             if (!_tickets.TryGetValue(accountId, out var ticket))
             {
-                ticket = new Ticket(++_lastIssued, accountId, rulesHash, mode);
+                var rating = ratings?.GetRating(accountId) ?? 1000;
+                ticket = new Ticket(++_lastIssued, accountId, rulesHash, mode, rating, _clock.GetUtcNow());
                 _tickets.Add(accountId, ticket);
                 _ready.Remove(accountId);
             }
@@ -99,17 +112,43 @@ public sealed class MatchmakingQueue(string? defaultRulesHash = null, Func<Lobby
         ArgumentException.ThrowIfNullOrWhiteSpace(rulesHash);
         lock (_tickets)
         {
-            var pair = _tickets.Values
-                .Where(t => t.Lobby is null && t.Mode == mode && t.RulesHash == rulesHash)
-                .OrderBy(t => t.Number).Take(2).ToArray();
-            if (pair.Length < 2)
-            {
-                return null;
-            }
-            var lobby = new LobbyPair(++_lastLobby, rulesHash, pair[0].AccountId, pair[1].AccountId, mode);
-            pair[0].Lobby = pair[1].Lobby = lobby;
-            return lobby;
+            return PairWaiting(rulesHash, mode);
         }
+    }
+
+    // Под блокировкой очереди. При опросе сначала резервируем более ранние пары.
+    private LobbyPair? PairWaiting(string rulesHash, string? mode, Ticket? requested = null)
+    {
+        var now = _clock.GetUtcNow();
+        var waiting = _tickets.Values
+            .Where(t => t.Lobby is null && t.Mode == mode && t.RulesHash == rulesHash)
+            .OrderBy(t => t.Number)
+            .Select(t => (Ticket: t, Window: _window.MaxDifference(now - t.JoinedAt)))
+            .ToArray();
+
+        foreach (var (first, firstWindow) in waiting)
+        {
+            if (first.Lobby is not null)
+            {
+                continue;
+            }
+            foreach (var (second, secondWindow) in waiting)
+            {
+                if (second.Number <= first.Number || second.Lobby is not null ||
+                    Math.Abs((long)first.Rating - second.Rating) > Math.Min(firstWindow, secondWindow))
+                {
+                    continue;
+                }
+                var lobby = new LobbyPair(++_lastLobby, rulesHash, first.AccountId, second.AccountId, mode);
+                first.Lobby = second.Lobby = lobby;
+                if (requested is null || requested.Lobby is not null)
+                {
+                    return lobby;
+                }
+                break;
+            }
+        }
+        return null;
     }
 
     /// <summary>Только второе различное согласие возвращает готовую пару и снимает обе заявки.</summary>

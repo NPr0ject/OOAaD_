@@ -10,6 +10,66 @@ namespace GameEngine.Tests;
 
 public sealed class AccountEndpointTests
 {
+    private sealed class QueueClock : TimeProvider
+    {
+        private long _ticks;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Interlocked.Read(ref _ticks);
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddTicks(GetTimestamp());
+        public void Advance(int seconds) => Interlocked.Add(ref _ticks, TimeSpan.FromSeconds(seconds).Ticks);
+    }
+
+    private sealed class TwoRatings : IPlayerRatingReader
+    {
+        private readonly Dictionary<string, int> _ratings = new();
+        public int? GetRating(string accountId)
+        {
+            _ratings.TryAdd(accountId, _ratings.Count == 0 ? 1000 : 1150);
+            return _ratings[accountId];
+        }
+    }
+
+    [Fact]
+    public async Task Polling_pairs_waiting_accounts_only_when_both_rating_windows_allow_it()
+    {
+        var directory = Directory.CreateTempSubdirectory("adaptive-rating-");
+        var databasePath = Path.Combine(directory.FullName, "accounts.db");
+        var clock = new QueueClock();
+        const string queue = "/api/matchmaking/queue/me";
+        const string invite = queue + "/invitation";
+        const string password = "Strong-Test-42!";
+        try
+        {
+            await using var app = await AccountHttp.BuildAsync(["--accounts", "--server",
+                "--file", Path.Combine(AppContext.BaseDirectory, "games", "movement-heading.game"),
+                "--Accounts:DatabasePath", databasePath, "--urls", "http://127.0.0.1:0"],
+                matchmaking: new MatchmakingOptions(new TwoRatings(), Clock: clock));
+            await app.StartAsync();
+            var root = new Uri(Assert.Single(app.Urls));
+            using var first = new HttpClient { BaseAddress = root };
+            using var second = new HttpClient { BaseAddress = root };
+            foreach (var (client, email) in new[] { (first, "a@example.test"), (second, "b@example.test") })
+            {
+                await ExpectPost(client, "register", email, password, HttpStatusCode.Created);
+                await ExpectPost(client, "login", email, password, HttpStatusCode.NoContent);
+                clock.Advance(30);
+                using var joined = await client.PutAsync(queue + "?rating=1000", null);
+                Assert.Equal(HttpStatusCode.OK, joined.StatusCode);
+            }
+            clock.Advance(29);
+            using var waiting = await first.GetAsync(invite);
+            Assert.Equal(HttpStatusCode.NotFound, waiting.StatusCode);
+            clock.Advance(1);
+            var lobby = Assert.IsType<LobbyInvitation>(await second.GetFromJsonAsync<LobbyInvitation>(invite));
+            Assert.Equal(lobby, await first.GetFromJsonAsync<LobbyInvitation>(invite));
+            await app.StopAsync();
+        }
+        finally
+        {
+            RemoveDatabase(directory, databasePath);
+        }
+    }
+
     [Fact]
     public async Task Server_modes_isolate_players_and_start_the_exact_selected_profile()
     {
