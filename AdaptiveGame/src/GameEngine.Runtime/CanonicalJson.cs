@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Globalization;
+using System.Numerics;
 using System.Reflection;
 using System.Text;
 
@@ -68,16 +69,16 @@ internal static class CanonicalJson
                 WriteString(builder, dateTimeOffset.ToString("O", CultureInfo.InvariantCulture));
                 return;
             case float single:
-                builder.Append(FormatSingle(single));
+                builder.Append(FormatFloating(single) + "f");
                 return;
             case double number:
-                builder.Append(FormatDouble(number));
+                builder.Append(FormatFloating(number));
                 return;
             case decimal decimalNumber:
                 builder.Append(FormatDecimal(decimalNumber));
                 return;
             case sbyte or byte or short or ushort or int or uint or long or ulong:
-                builder.Append(FormatInteger(value));
+                builder.Append(Convert.ToString(value, CultureInfo.InvariantCulture));
                 return;
 
             // Словари разбираются до IEnumerable: иначе их элементы попадают в
@@ -112,23 +113,13 @@ internal static class CanonicalJson
         StringBuilder builder,
         IEnumerable<(string Key, object? Value)> entries)
     {
-        builder.Append('{');
-        var isFirst = true;
-
-        foreach (var (key, value) in entries.OrderBy(entry => entry.Key, StringComparer.Ordinal))
-        {
-            if (!isFirst)
+        WriteCollection(builder, '{', '}', entries.OrderBy(entry => entry.Key, StringComparer.Ordinal),
+            static (output, entry) =>
             {
-                builder.Append(',');
-            }
-
-            isFirst = false;
-            WriteString(builder, key);
-            builder.Append(':');
-            WriteValue(builder, value);
-        }
-
-        builder.Append('}');
+                WriteString(output, entry.Key);
+                output.Append(':');
+                WriteValue(output, entry.Value);
+            });
     }
 
     /// <summary>
@@ -193,12 +184,24 @@ internal static class CanonicalJson
             elementType.GetProperty("Value")!);
     }
 
-    private static void WriteArray(StringBuilder builder, IEnumerable values)
-    {
-        builder.Append('[');
-        var isFirst = true;
+    private static void WriteArray(StringBuilder builder, IEnumerable values) =>
+        WriteCollection(builder, '[', ']', EnumerateValues(values), WriteValue);
 
-        foreach (var item in values)
+    // Preserve the non-generic enumerator even for collections with multiple views.
+    private static IEnumerable<object?> EnumerateValues(IEnumerable values)
+    {
+        foreach (var value in values)
+        {
+            yield return value;
+        }
+    }
+
+    private static void WriteCollection<T>(
+        StringBuilder builder, char open, char close, IEnumerable<T> items, Action<StringBuilder, T> write)
+    {
+        builder.Append(open);
+        var isFirst = true;
+        foreach (var item in items)
         {
             if (!isFirst)
             {
@@ -206,10 +209,10 @@ internal static class CanonicalJson
             }
 
             isFirst = false;
-            WriteValue(builder, item);
+            write(builder, item);
         }
 
-        builder.Append(']');
+        builder.Append(close);
     }
 
     private static void WriteString(StringBuilder builder, string value)
@@ -265,36 +268,11 @@ internal static class CanonicalJson
         ?? Convert.ToString(value, CultureInfo.InvariantCulture)
         ?? string.Empty;
 
-    private static string FormatInteger(object value) => value switch
+    private static string FormatFloating<T>(T value) where T : IFloatingPointIeee754<T>
     {
-        sbyte number => number.ToString(CultureInfo.InvariantCulture),
-        byte number => number.ToString(CultureInfo.InvariantCulture),
-        short number => number.ToString(CultureInfo.InvariantCulture),
-        ushort number => number.ToString(CultureInfo.InvariantCulture),
-        int number => number.ToString(CultureInfo.InvariantCulture),
-        uint number => number.ToString(CultureInfo.InvariantCulture),
-        long number => number.ToString(CultureInfo.InvariantCulture),
-        ulong number => number.ToString(CultureInfo.InvariantCulture),
-        _ => Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty
-    };
-
-    private static string FormatDouble(double value) =>
-        double.IsNaN(value)
-            ? "NaN"
-            : double.IsPositiveInfinity(value)
-                ? "Infinity"
-                : double.IsNegativeInfinity(value)
-                    ? "-Infinity"
-                    : EnsureDecimalPoint(value.ToString("R", CultureInfo.InvariantCulture));
-
-    private static string FormatSingle(float value) =>
-        float.IsNaN(value)
-            ? "NaNf"
-            : float.IsPositiveInfinity(value)
-                ? "Infinityf"
-                : float.IsNegativeInfinity(value)
-                    ? "-Infinityf"
-                    : EnsureDecimalPoint(value.ToString("R", CultureInfo.InvariantCulture)) + "f";
+        var text = value.ToString("R", CultureInfo.InvariantCulture);
+        return T.IsFinite(value) ? EnsureDecimalPoint(text) : text;
+    }
 
     private static string FormatDecimal(decimal value) =>
         EnsureDecimalPoint(value.ToString(CultureInfo.InvariantCulture)) + "m";
