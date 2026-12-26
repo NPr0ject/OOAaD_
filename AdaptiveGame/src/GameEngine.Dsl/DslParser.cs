@@ -500,14 +500,8 @@ public sealed class DslParser
 
     private bool MatchWord(string word)
     {
-        if (Current.Kind != DslTokenKind.Identifier ||
-            !string.Equals(Current.Text, word, StringComparison.Ordinal))
-        {
-            return false;
-        }
-
-        Advance();
-        return true;
+        return string.Equals(Current.Text, word, StringComparison.Ordinal) &&
+               Match(DslTokenKind.Identifier);
     }
 
     private DslToken Advance()

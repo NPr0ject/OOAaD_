@@ -505,18 +505,8 @@ internal sealed class DslCommand : ICommand
                 }
             }
 
-            var clrProperty = item.GetType().GetProperty(
-                member,
-                System.Reflection.BindingFlags.Public |
-                System.Reflection.BindingFlags.Instance |
-                System.Reflection.BindingFlags.IgnoreCase);
-            if (clrProperty is not null)
-            {
-                return clrProperty.GetValue(item);
-            }
-
-            throw new CommandRejectedException(
-                $"Game item '{item.Id}' has no property '{member}'.");
+            return ReadClrMember(item, member,
+                () => $"Game item '{item.Id}' has no property '{member}'.");
         }
 
         if (target is Vector2 vector)
@@ -532,18 +522,31 @@ internal sealed class DslCommand : ICommand
 
         if (target is IDictionary<string, object?> genericDictionary)
         {
-            return genericDictionary.TryGetValue(member, out var value)
-                ? value
-                : throw new CommandRejectedException($"Dictionary has no key '{member}'.");
+            return ReadDictionaryMember(member, genericDictionary.TryGetValue(member, out var value),
+                () => value);
         }
 
         if (target is IDictionary dictionary)
         {
-            return dictionary.Contains(member)
-                ? dictionary[member]
-                : throw new CommandRejectedException($"Dictionary has no key '{member}'.");
+            return ReadDictionaryMember(member, dictionary.Contains(member), () => dictionary[member]);
         }
 
+        return ReadClrMember(target, member,
+            () => $"Cannot read member '{member}' from '{target.GetType().FullName}'.");
+    }
+
+    private static object? ReadDictionaryMember(string member, bool exists, Func<object?> read)
+    {
+        if (!exists)
+        {
+            throw new CommandRejectedException($"Dictionary has no key '{member}'.");
+        }
+
+        return read();
+    }
+
+    private static object? ReadClrMember(object target, string member, Func<string> error)
+    {
         var propertyInfo = target.GetType().GetProperty(
             member,
             System.Reflection.BindingFlags.Public |
@@ -554,8 +557,7 @@ internal sealed class DslCommand : ICommand
             return propertyInfo.GetValue(target);
         }
 
-        throw new CommandRejectedException(
-            $"Cannot read member '{member}' from '{target.GetType().FullName}'.");
+        throw new CommandRejectedException(error());
     }
 
     private static bool AreEqual(object? left, object? right)
