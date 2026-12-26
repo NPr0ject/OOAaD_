@@ -170,20 +170,15 @@ public static class GameIoC
         }
     }
 
-    internal static bool TryGetRegisteredScope(object raw, out IScope scope) =>
-        ScopesByRaw.TryGetValue(raw, out scope!);
+    internal static IScope? FindKnownScope(object raw) =>
+        ScopesByRaw.GetValueOrDefault(raw) ?? raw as IScope;
 
     private static void EnsureThreadScope()
     {
-        if (_internalRoot is null || _root is null)
+        if (_internalRoot is not null && _root is { } root &&
+            ReferenceEquals(App.Ioc.Resolve<object>("IoC.Scope.Current"), _internalRoot))
         {
-            return;
-        }
-
-        var raw = App.Ioc.Resolve<object>("IoC.Scope.Current");
-        if (ReferenceEquals(raw, _internalRoot))
-        {
-            GameScopes.CurrentSetCore(_root);
+            GameScopes.CurrentSetCore(root);
         }
     }
 
@@ -197,17 +192,11 @@ public static class GameIoC
     {
         var raw = App.Ioc.Resolve<object>("IoC.Scope.Current");
 
-        if (!ScopesByRaw.TryGetValue(raw, out var scope))
+        var current = FindKnownScope(raw);
+        if (current is null)
         {
-            if (raw is not IScope directScope)
-            {
-                return (null, false);
-            }
-
-            scope = directScope;
+            return (null, false);
         }
-
-        var current = scope;
 
         while (current is not null)
         {
