@@ -1,0 +1,88 @@
+using System.Reflection;
+using GameEngine.Abstractions;
+
+namespace GameEngine.Adapters;
+
+/// <summary>Фабрика адаптеров на DispatchProxy.</summary>
+public sealed class DispatchProxyAdapterFactory : IAdapterFactory
+{
+    private readonly Dictionary<(string Contract, string Method), IAdapterMethodHandler> _methodHandlers =
+        new();
+
+    private readonly AdapterPropertyDispatcher _properties;
+    private readonly AdapterMethodDispatcher _methods;
+
+    /// <summary>
+    /// Зависимости для чтения и записи принимаются одним агрегатом
+    /// <see cref="IGameItemPropertyAccessor"/>, но диспетчер свойств получает их
+    /// как узкие порты <see cref="IGameItemPropertyReader"/> и
+    /// <see cref="IGameItemPropertyWriter"/> (ISP).
+    /// </summary>
+    public DispatchProxyAdapterFactory(IGameItemPropertyAccessor accessor)
+    {
+        ArgumentNullException.ThrowIfNull(accessor);
+
+        _properties = new AdapterPropertyDispatcher(accessor, accessor);
+        _methods = new AdapterMethodDispatcher(this);
+    }
+
+    public void RegisterMethodHandler(
+        Type contractType,
+        string methodName,
+        IAdapterMethodHandler handler)
+    {
+        ArgumentNullException.ThrowIfNull(contractType);
+        ArgumentException.ThrowIfNullOrWhiteSpace(methodName);
+        ArgumentNullException.ThrowIfNull(handler);
+
+        if (!contractType.IsInterface)
+        {
+            throw new ArgumentException(
+                $"Contract must be an interface, got '{contractType.FullName}'.",
+                nameof(contractType));
+        }
+
+        _methodHandlers[(contractType.FullName!, methodName)] = handler;
+    }
+
+    public T Create<T>(IGameItem item) where T : class
+    {
+        ArgumentNullException.ThrowIfNull(item);
+
+        if (!typeof(T).IsInterface)
+        {
+            throw new NotSupportedException(
+                $"Adapter contract must be an interface, got '{typeof(T).FullName}'.");
+        }
+
+        var proxy = DispatchProxy.Create<T, GameItemAdapterProxy>();
+        ((GameItemAdapterProxy)(object)proxy).Initialize(
+            item,
+            typeof(T),
+            _properties,
+            _methods);
+        return proxy;
+    }
+
+    internal bool TryGetMethodHandler(
+        Type contractType,
+        string methodName,
+        out IAdapterMethodHandler handler)
+    {
+        if (_methodHandlers.TryGetValue((contractType.FullName!, methodName), out handler!))
+        {
+            return true;
+        }
+
+        foreach (var contract in contractType.GetInterfaces())
+        {
+            if (_methodHandlers.TryGetValue((contract.FullName!, methodName), out handler!))
+            {
+                return true;
+            }
+        }
+
+        handler = null!;
+        return false;
+    }
+}

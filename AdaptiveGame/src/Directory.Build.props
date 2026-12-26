@@ -1,0 +1,20 @@
+<Project>
+
+  <!--
+    Общая сборка для всех проектов движка (src/**).
+
+    SOLID-анализатор GameEngine.Analyzers подключается как анализатор компилятора:
+    OutputItemType="Analyzer" + ReferenceOutputAssembly="false" означают, что это
+    зависимость ВРЕМЕНИ СБОРКИ, а не runtime-ссылка. Поэтому архитектурное
+    правило «ядро ни от чего не зависит» не нарушается: анализатор не попадает
+    в выходную сборку и не создаёт runtime-зависимости.
+
+    Исключение — сам проект анализатора.
+  -->
+  <ItemGroup Condition="'$(MSBuildProjectName)' != 'GameEngine.Analyzers'">
+    <ProjectReference Include="$(MSBuildThisFileDirectory)GameEngine.Analyzers\GameEngine.Analyzers.csproj"
+                      OutputItemType="Analyzer"
+                      ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+</Project>

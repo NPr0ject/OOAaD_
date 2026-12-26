@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>12</LangVersion>
+
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <RootNamespace>GameEngine.ArchTests</RootNamespace>
+  </PropertyGroup>
+
+  <!--
+    Только три разрешённых пакета: xunit, xunit.runner.visualstudio,
+    Microsoft.NET.Test.Sdk. Проверки архитектуры работают через System.Reflection и
+    System.Reflection.Metadata (входят в BCL), внешние анализаторы не нужны.
+    Версии совпадают с tests\GameEngine.Tests, чтобы не тянуть сеть.
+  -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.8.0" />
+    <PackageReference Include="xunit" Version="2.5.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.5.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <!--
+    Ссылки на проекты ядра нужны, чтобы reflection/metadata-проверки читали
+    реальные сборки, а не догадывались по исходникам. Http и Demo намеренно не
+    подключены: они не входят в ядро (NFR-04).
+  -->
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\GameEngine.Abstractions\GameEngine.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src\GameEngine.Commands\GameEngine.Commands.csproj" />
+    <ProjectReference Include="..\..\src\GameEngine.IoC\GameEngine.IoC.csproj" />
+    <ProjectReference Include="..\..\src\GameEngine.Adapters\GameEngine.Adapters.csproj" />
+    <ProjectReference Include="..\..\src\GameEngine.Dsl\GameEngine.Dsl.csproj" />
+    <ProjectReference Include="..\..\src\GameEngine.Runtime\GameEngine.Runtime.csproj" />
+    <ProjectReference Include="..\..\src\GameEngine.Serialization\GameEngine.Serialization.csproj" />
+  </ItemGroup>
+
+</Project>
