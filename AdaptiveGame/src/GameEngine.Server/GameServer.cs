@@ -24,6 +24,21 @@ internal enum WorkerStopReason
     Immediate = 3
 }
 
+/// <summary>Итог передачи игры другому воркеру внутри работающего сервера.</summary>
+public enum HandoffStatus
+{
+    /// <summary>Игра закреплена за новым воркером, очередь сохранена.</summary>
+    Moved = 0,
+    /// <summary>Игра не прикреплена к серверу.</summary>
+    NotFound = 1,
+    /// <summary>Воркер с таким номером не существует.</summary>
+    UnknownWorker = 2,
+    /// <summary>Игра уже закреплена за этим воркером.</summary>
+    SameWorker = 3,
+    /// <summary>Сервер не в состоянии Running: перенос запрещён.</summary>
+    NotRunning = 4
+}
+
 /// <summary>Операции жизненного цикла сервера.</summary>
 internal enum ServerOperation
 {
@@ -74,6 +89,9 @@ public sealed class GameServer
     private readonly ConcurrentDictionary<string, GameBuildResult> _games = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, int> _placements = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<int, WorkerLoop> _workers = new();
+    // Замки единственного исполнителя для игр без inbox: Handoff и TickGame
+    // держат один и тот же замок, поэтому тик и перенос не пересекаются.
+    private readonly ConcurrentDictionary<string, object> _executors = new(StringComparer.Ordinal);
     private Func<GameServer, GameBuildResult, string, GameBuildResult>? _restartFactory;
     private ServerState _state = ServerState.Starting;
     private readonly object _stateSync = new();
@@ -163,9 +181,79 @@ public sealed class GameServer
     }
 
     /// <summary>Игра удаляется из реестра (после остановки/снятия).</summary>
-    public bool Detach(string gameId) =>
-        _games.TryRemove(gameId, out var removed)
-            && (MetricsRegistry.Unregister(removed.Session.Metrics.SessionId) | _placements.TryRemove(gameId, out _));
+    public bool Detach(string gameId)
+    {
+        if (!_games.TryRemove(gameId, out var removed))
+        {
+            return false;
+        }
+
+        var cleaned = MetricsRegistry.Unregister(removed.Session.Metrics.SessionId) | _placements.TryRemove(gameId, out _);
+        // Замок из _executors есть только у игр без inbox; TryRemove безопасен.
+        _executors.TryRemove(gameId, out _);
+        return cleaned;
+    }
+
+    /// <summary>
+    /// Замок единственного исполнителя игры: у матчей с inbox это уже их Gate,
+    /// у остальных игр — собственный замок из <see cref="_executors"/>.
+    /// </summary>
+    internal object ExecutorGate(string gameId) =>
+        Inboxes.TryGetValue(gameId, out var inbox) ? inbox.Gate : _executors.GetOrAdd(gameId, static _ => new object());
+
+    /// <summary>Номер воркера, за которым закреплена игра; -1, если игра снята.</summary>
+    public int PlacementOf(string gameId) => _placements.GetValueOrDefault(gameId, -1);
+
+    /// <summary>
+    /// Передача игры другому воркеру внутри работающего сервера: закрепляем её
+    /// за целью под замком исполнителя (тик и перенос не пересекаются) и будим
+    /// целевого воркера. Очередь команд не трогается — порядок сохраняется;
+    /// источник пропускает игру по проверке закрепления, поэтому у игры в любой
+    /// момент остаётся один исполнитель.
+    /// </summary>
+    public HandoffStatus Handoff(string gameId, int targetWorkerId)
+    {
+        if (!_workers.ContainsKey(targetWorkerId))
+        {
+            return HandoffStatus.UnknownWorker;
+        }
+
+        if (State != ServerState.Running)
+        {
+            return HandoffStatus.NotRunning;
+        }
+
+        if (!_placements.TryGetValue(gameId, out var source))
+        {
+            return HandoffStatus.NotFound;
+        }
+
+        if (source == targetWorkerId)
+        {
+            return HandoffStatus.SameWorker;
+        }
+
+        var target = _workers[targetWorkerId];
+        lock (ExecutorGate(gameId))
+        {
+            // Повторная проверка под замком: игра могла быть снята или
+            // уже перенесена, пока ждали завершения тика.
+            if (!_placements.TryGetValue(gameId, out var current))
+            {
+                return HandoffStatus.NotFound;
+            }
+
+            if (current == targetWorkerId)
+            {
+                return HandoffStatus.SameWorker;
+            }
+
+            _placements[gameId] = targetWorkerId;
+        }
+
+        target.Dispatch(gameId);
+        return HandoffStatus.Moved;
+    }
 
     public GameMetricsRegistry MetricsRegistry { get; } = new();
 
@@ -316,11 +404,11 @@ public sealed class GameServer
     /// <summary>Один тик игры на текущем потоке с явной установкой scope.</summary>
     internal TickResult TickGame(GameBuildResult game)
     {
-        using (GameEngine.IoC.GameScopes.Enter(game.Scope))
+        lock (ExecutorGate(game.Definition.Id))
         {
-            if (Inboxes.TryGetValue(game.Definition.Id, out var inbox))
+            using (GameEngine.IoC.GameScopes.Enter(game.Scope))
             {
-                lock (inbox.Gate)
+                if (Inboxes.TryGetValue(game.Definition.Id, out var inbox))
                 {
                     // Список игр воркер получил до блокировки. За это время
                     // Restart мог уже заменить сессию под тем же ID.
@@ -328,13 +416,14 @@ public sealed class GameServer
                     {
                         return new TickResult(CommandExecuted: false);
                     }
+
                     var result = game.Session.Tick();
                     inbox.Record(result);
                     return result;
                 }
-            }
 
-            return game.Session.Tick();
+                return game.Session.Tick();
+            }
         }
     }
 
@@ -470,6 +559,13 @@ public sealed class GameServer
                     if (owner.State == ServerState.Stopped)
                     {
                         return;
+                    }
+
+                    // Игра могла быть передана другому воркеру после того, как
+                    // список был снят: её тикает новый владелец, не мы.
+                    if (owner.PlacementOf(game.Definition.Id) != id)
+                    {
+                        continue;
                     }
 
                     if (game.World.Status != GameStatus.Running)
