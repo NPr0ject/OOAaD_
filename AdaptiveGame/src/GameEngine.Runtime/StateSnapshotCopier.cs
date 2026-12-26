@@ -88,22 +88,15 @@ public static class StateSnapshotCopier
         _ => false
     };
 
-    private static object CopyDictionary(IDictionary source)
-    {
-        if (CreateEmptyTarget(source) is not IDictionary target)
+    private static object CopyDictionary(IDictionary source) =>
+        CopyContainer(source, static (original, target) =>
         {
-            return source;
-        }
-
-        var valueType = DictionaryValueType(source.GetType());
-
-        foreach (DictionaryEntry entry in source)
-        {
-            target[entry.Key] = Adapt(Copy(entry.Value), entry.Value, valueType);
-        }
-
-        return target;
-    }
+            var valueType = DictionaryValueType(original.GetType());
+            foreach (DictionaryEntry entry in original)
+            {
+                target[entry.Key] = Adapt(Copy(entry.Value), entry.Value, valueType);
+            }
+        });
 
     private static object CopyArray(Array source)
     {
@@ -127,20 +120,24 @@ public static class StateSnapshotCopier
         return copy;
     }
 
-    private static object CopyList(IList source)
+    private static object CopyList(IList source) =>
+        CopyContainer(source, static (original, target) =>
+        {
+            var elementType = SequenceElementType(original.GetType());
+            foreach (var item in original)
+            {
+                target.Add(Adapt(Copy(item), item, elementType));
+            }
+        });
+
+    private static T CopyContainer<T>(T source, Action<T, T> copyEntries) where T : class
     {
-        if (CreateEmptyTarget(source) is not IList target)
+        if (CreateEmptyTarget(source) is not T target)
         {
             return source;
         }
 
-        var elementType = SequenceElementType(source.GetType());
-
-        foreach (var item in source)
-        {
-            target.Add(Adapt(Copy(item), item, elementType));
-        }
-
+        copyEntries(source, target);
         return target;
     }
 
