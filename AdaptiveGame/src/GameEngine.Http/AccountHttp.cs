@@ -101,67 +101,59 @@ public static class AccountHttp
         return app;
     }
 
-    private static async Task<IResult> GetInvitation(HttpContext context, UserManager<IdentityUser> users,
+    private static Task<IResult> GetInvitation(HttpContext context, UserManager<IdentityUser> users,
         MatchmakingQueue queue)
     {
         context.Response.Headers.CacheControl = "no-store";
-        var account = await users.GetUserAsync(context.User);
-        if (account is null)
+        return WithCurrentAccount(context, users, account =>
         {
-            return Results.Unauthorized();
-        }
-        return queue.Invitation(account.Id) is { } invitation ? Results.Ok(invitation) : Results.NotFound();
+            return queue.Invitation(account.Id) is { } invitation ? Results.Ok(invitation) : Results.NotFound();
+        });
     }
 
-    private static async Task<IResult> AcceptInvitation(long lobbyId, HttpContext context,
+    private static Task<IResult> AcceptInvitation(long lobbyId, HttpContext context,
         UserManager<IdentityUser> users, MatchmakingQueue queue)
     {
-        var account = await users.GetUserAsync(context.User);
-        if (account is null)
+        return WithCurrentAccount(context, users, account =>
         {
-            return Results.Unauthorized();
-        }
-        try
-        {
-            queue.Accept(account.Id, lobbyId);
-        }
-        catch (LobbyStartException)
-        {
-            return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
-        }
-        var current = queue.Invitation(account.Id);
-        return current?.LobbyId == lobbyId ? Results.Ok(current) : Results.NotFound();
+            try
+            {
+                queue.Accept(account.Id, lobbyId);
+            }
+            catch (LobbyStartException)
+            {
+                return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+            }
+            var current = queue.Invitation(account.Id);
+            return current?.LobbyId == lobbyId ? Results.Ok(current) : Results.NotFound();
+        });
     }
 
-    private static async Task<IResult> JoinQueue(HttpContext context, UserManager<IdentityUser> users,
+    private static Task<IResult> JoinQueue(HttpContext context, UserManager<IdentityUser> users,
         MatchmakingQueue queue, ModeCatalog catalog, string? mode)
     {
-        var account = await users.GetUserAsync(context.User);
-        if (account is null)
+        return WithCurrentAccount(context, users, account =>
         {
-            return Results.Unauthorized();
-        }
-        var selected = catalog.Modes.SingleOrDefault(m => m.Name == (mode ?? catalog.DefaultMode));
-        if (selected is null)
-        {
-            return Results.BadRequest(new { error = "Unknown mode." });
-        }
-        var ticket = queue.TryJoinMode(account.Id, selected.Name, selected.RulesHash);
-        return ticket is null
-            ? Results.Conflict(new { error = "Leave the queue before changing mode." })
-            : Results.Ok(new { ticket, mode = selected.Name });
+            var selected = catalog.Modes.SingleOrDefault(m => m.Name == (mode ?? catalog.DefaultMode));
+            if (selected is null)
+            {
+                return Results.BadRequest(new { error = "Unknown mode." });
+            }
+            var ticket = queue.TryJoinMode(account.Id, selected.Name, selected.RulesHash);
+            return ticket is null
+                ? Results.Conflict(new { error = "Leave the queue before changing mode." })
+                : Results.Ok(new { ticket, mode = selected.Name });
+        });
     }
 
-    private static async Task<IResult> LeaveQueue(HttpContext context, UserManager<IdentityUser> users,
+    private static Task<IResult> LeaveQueue(HttpContext context, UserManager<IdentityUser> users,
         MatchmakingQueue queue)
     {
-        var account = await users.GetUserAsync(context.User);
-        if (account is null)
+        return WithCurrentAccount(context, users, account =>
         {
-            return Results.Unauthorized();
-        }
-        queue.Leave(account.Id);
-        return Results.NoContent();
+            queue.Leave(account.Id);
+            return Results.NoContent();
+        });
     }
 
     private static async Task<IResult> Register(Credentials request, UserManager<IdentityUser> users,
@@ -227,11 +219,20 @@ public static class AccountHttp
         return result.Succeeded ? Results.NoContent() : Results.Unauthorized();
     }
 
-    private static async Task<IResult> CurrentAccount(HttpContext context, UserManager<IdentityUser> users)
+    private static Task<IResult> CurrentAccount(HttpContext context, UserManager<IdentityUser> users)
     {
         context.Response.Headers.CacheControl = "no-store";
+        return WithCurrentAccount(context, users, account =>
+        {
+            return Results.Ok(new { account.Id, account.Email });
+        });
+    }
+
+    private static async Task<IResult> WithCurrentAccount(
+        HttpContext context, UserManager<IdentityUser> users, Func<IdentityUser, IResult> handle)
+    {
         var account = await users.GetUserAsync(context.User);
-        return account is null ? Results.Unauthorized() : Results.Ok(new { account.Id, account.Email });
+        return account is null ? Results.Unauthorized() : handle(account);
     }
 
     private sealed record Credentials(string? Email, string? Password);

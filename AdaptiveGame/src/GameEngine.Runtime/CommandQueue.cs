@@ -142,13 +142,7 @@ public sealed class CommandQueue
         IEnumerable<string>? knownIdempotencyKeys = null)
     {
         ArgumentNullException.ThrowIfNull(envelopes);
-        var ordered = envelopes.OrderBy(envelope => envelope.Sequence).ToArray();
-
-        if (ordered.Length > _maxSize)
-        {
-            throw new InvalidOperationException(
-                $"Snapshot queue has {ordered.Length} commands, but max size is {_maxSize}.");
-        }
+        var ordered = OrderAndCheckCapacity(envelopes, "Snapshot queue");
 
         if (ordered.Any(envelope => envelope.Sequence <= minimumSequence))
         {
@@ -158,18 +152,9 @@ public sealed class CommandQueue
 
         lock (_sync)
         {
-            _queue.Clear();
-            _knownKeys.Clear();
-            _knownKeyOrder.Clear();
+            ClearPendingAndKeys();
             _nextSequence = Math.Max(0, minimumSequence);
-
-            if (knownIdempotencyKeys is not null)
-            {
-                foreach (var key in knownIdempotencyKeys)
-                {
-                    RememberKey(key);
-                }
-            }
+            RestoreKnownKeys(knownIdempotencyKeys);
 
             var pendingKeys = new HashSet<string>(StringComparer.Ordinal);
             foreach (var envelope in ordered)
@@ -201,27 +186,12 @@ public sealed class CommandQueue
         IEnumerable<string>? knownIdempotencyKeys = null)
     {
         ArgumentNullException.ThrowIfNull(pending);
-        var ordered = pending.OrderBy(envelope => envelope.Sequence).ToArray();
-
-        if (ordered.Length > _maxSize)
-        {
-            throw new InvalidOperationException(
-                $"Transaction snapshot has {ordered.Length} commands, but max size is {_maxSize}.");
-        }
+        var ordered = OrderAndCheckCapacity(pending, "Transaction snapshot");
 
         lock (_sync)
         {
-            _queue.Clear();
-            _knownKeys.Clear();
-            _knownKeyOrder.Clear();
-
-            if (knownIdempotencyKeys is not null)
-            {
-                foreach (var key in knownIdempotencyKeys)
-                {
-                    RememberKey(key);
-                }
-            }
+            ClearPendingAndKeys();
+            RestoreKnownKeys(knownIdempotencyKeys);
 
             foreach (var envelope in ordered)
             {
@@ -232,6 +202,34 @@ public sealed class CommandQueue
             _nextSequence = ordered.Length == 0
                 ? Math.Max(0, lastEnqueuedSequence)
                 : Math.Max(lastEnqueuedSequence, ordered[^1].Sequence);
+        }
+    }
+
+    private CommandEnvelope[] OrderAndCheckCapacity(IEnumerable<CommandEnvelope> commands, string source)
+    {
+        var ordered = commands.OrderBy(envelope => envelope.Sequence).ToArray();
+        if (ordered.Length > _maxSize)
+        {
+            throw new InvalidOperationException(
+                $"{source} has {ordered.Length} commands, but max size is {_maxSize}.");
+        }
+
+        return ordered;
+    }
+
+    // Caller holds the queue lock.
+    private void ClearPendingAndKeys()
+    {
+        _queue.Clear();
+        _knownKeys.Clear();
+        _knownKeyOrder.Clear();
+    }
+
+    private void RestoreKnownKeys(IEnumerable<string>? keys)
+    {
+        foreach (var key in keys ?? Enumerable.Empty<string>())
+        {
+            RememberKey(key);
         }
     }
 

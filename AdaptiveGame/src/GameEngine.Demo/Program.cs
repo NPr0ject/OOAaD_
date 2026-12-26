@@ -40,9 +40,7 @@ if (dslFiles.Count > 0)
 
         foreach (var item in game.World.Objects.OrderBy(item => item.Id, StringComparer.Ordinal))
         {
-            var position = item.Properties.TryGetValue("Position", out var value)
-                ? $" position={value}"
-                : string.Empty;
+            var position = FormatOptionalProperty(item, "Position", " position=");
             Console.WriteLine($"- {item.Id} ({item.Type}){position}");
         }
     }
@@ -70,7 +68,7 @@ if (dslFiles.Count > 0)
 
             var tick = game.Session.Tick();
             item.Properties.TryGetValue("Position", out var position);
-            var fuelText = item.Properties.TryGetValue("Fuel", out var fuel) ? $", fuel={fuel}" : "";
+            var fuelText = FormatOptionalProperty(item, "Fuel", ", fuel=");
             Console.WriteLine($"{game.Definition.Id} {request.Key} {item.Id}: " +
                 $"tick={game.World.Tick}, position={position}{fuelText}, " +
                 $"result={tick.Error?.Message ?? (tick.CommandExecuted ? "ok" : "not executed")}");
@@ -163,6 +161,9 @@ foreach (var gameEvent in events.Events)
     Console.WriteLine($"- {gameEvent.Type}: {gameEvent.Message}");
 }
 
+static string FormatOptionalProperty(IGameItem item, string property, string prefix) =>
+    item.Properties.TryGetValue(property, out var value) ? $"{prefix}{value}" : string.Empty;
+
 static IReadOnlyList<string> GetDslFiles(string[] args)
 {
     var files = new List<string>();
@@ -175,13 +176,11 @@ static IReadOnlyList<string> GetDslFiles(string[] args)
     {
         var argument = args[index];
 
-        if (string.Equals(argument, "--file", StringComparison.OrdinalIgnoreCase))
+        if (index + 1 < args.Length &&
+            string.Equals(argument, "--file", StringComparison.OrdinalIgnoreCase))
         {
-            if (index + 1 < args.Length)
-            {
-                files.Add(args[index + 1]);
-                index++;
-            }
+            index++;
+            files.Add(args[index]);
         }
         else if (!argument.StartsWith("--", StringComparison.Ordinal))
         {

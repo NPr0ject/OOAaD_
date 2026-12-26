@@ -21,14 +21,9 @@ public static class GameScopes
         {
             var raw = GameIoC.Resolve<object>("IoC.Scope.Current");
 
-            if (GameIoC.TryGetRegisteredScope(raw, out var registered))
+            if (GameIoC.FindKnownScope(raw) is { } known)
             {
-                return registered;
-            }
-
-            if (raw is IScope legacyScope)
-            {
-                return legacyScope;
+                return known;
             }
 
             // ThreadLocal преподавателя пуст на новом потоке и возвращает его

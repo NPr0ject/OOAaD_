@@ -74,34 +74,34 @@ internal sealed class AdapterPropertyDispatcher
         WriteWithInheritance(item, contractType, propertyName, value);
     }
 
-    private object? ReadWithInheritance(IGameItem item, Type contractType, string propertyName)
+    private object? ReadWithInheritance(IGameItem item, Type contractType, string propertyName) =>
+        AccessWithInheritance(contractType, propertyName,
+            (PropertyKey key, out object? value) => _reader.TryRead(item, key, out value),
+            key => _reader.Read(item, key));
+
+    private void WriteWithInheritance(IGameItem item, Type contractType, string propertyName, object? value) =>
+        AccessWithInheritance(contractType, propertyName,
+            (PropertyKey key, out bool handled) => handled = _writer.TryWrite(item, key, value),
+            key =>
+            {
+                _writer.Write(item, key, value);
+                return true;
+            });
+
+    private delegate bool TryAccess<T>(PropertyKey key, out T result);
+
+    private static T AccessWithInheritance<T>(
+        Type contractType, string propertyName, TryAccess<T> tryAccess, Func<PropertyKey, T> fallback)
     {
         foreach (var key in EnumerateKeys(contractType, propertyName))
         {
-            if (_reader.TryRead(item, key, out var value))
+            if (tryAccess(key, out var result))
             {
-                return value;
+                return result;
             }
         }
 
-        return _reader.Read(item, PropertyKey.For(contractType, propertyName));
-    }
-
-    private void WriteWithInheritance(
-        IGameItem item,
-        Type contractType,
-        string propertyName,
-        object? value)
-    {
-        foreach (var key in EnumerateKeys(contractType, propertyName))
-        {
-            if (_writer.TryWrite(item, key, value))
-            {
-                return;
-            }
-        }
-
-        _writer.Write(item, PropertyKey.For(contractType, propertyName), value);
+        return fallback(PropertyKey.For(contractType, propertyName));
     }
 
     private static IEnumerable<PropertyKey> EnumerateKeys(Type contractType, string propertyName)

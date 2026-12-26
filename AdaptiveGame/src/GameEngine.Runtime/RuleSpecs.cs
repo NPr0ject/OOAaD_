@@ -60,21 +60,31 @@ public enum RuleComparison
     GreaterOrEqual = 5
 }
 
+internal static class RuleComparisons
+{
+    internal sealed record Operation(string Text, Func<double, double, bool> Evaluate);
+
+    private static readonly IReadOnlyDictionary<RuleComparison, Operation> Operations =
+        new Dictionary<RuleComparison, Operation>
+        {
+            [RuleComparison.Equal] = new("==", (left, right) => Math.Abs(left - right) < 1e-9),
+            [RuleComparison.NotEqual] = new("!=", (left, right) => Math.Abs(left - right) >= 1e-9),
+            [RuleComparison.Less] = new("<", (left, right) => left < right),
+            [RuleComparison.LessOrEqual] = new("<=", (left, right) => left <= right),
+            [RuleComparison.Greater] = new(">", (left, right) => left > right),
+            [RuleComparison.GreaterOrEqual] = new(">=", (left, right) => left >= right)
+        };
+
+    internal static Operation? Find(RuleComparison comparison) => Operations.GetValueOrDefault(comparison);
+}
+
 /// <summary>Условие «лево — сравнение — право».</summary>
 public sealed record RuleConditionSpec(RuleValue Left, RuleComparison Comparison, RuleValue Right)
 {
     internal string Describe() => $"{Left.Describe()} {ComparisonText()} {Right.Describe()}";
 
-    private string ComparisonText() => Comparison switch
-    {
-        RuleComparison.Equal => "==",
-        RuleComparison.NotEqual => "!=",
-        RuleComparison.Less => "<",
-        RuleComparison.LessOrEqual => "<=",
-        RuleComparison.Greater => ">",
-        RuleComparison.GreaterOrEqual => ">=",
-        _ => Comparison.ToString()
-    };
+    private string ComparisonText() =>
+        RuleComparisons.Find(Comparison)?.Text ?? Comparison.ToString();
 }
 
 /// <summary>
@@ -123,11 +133,8 @@ public static class RuleComposer
             .Select(condition => EvaluateComparison(condition, context))
             .ToArray();
 
-        var holds = spec.Mode == RuleSpecMode.Assert
-            ? results.All(ok => ok)
-            : results.All(ok => !ok);
-
-        if (holds)
+        var expected = spec.Mode == RuleSpecMode.Assert;
+        if (results.All(result => result == expected))
         {
             return;
         }
@@ -144,17 +151,9 @@ public static class RuleComposer
     {
         var left = Resolve(condition.Left, context);
         var right = Resolve(condition.Right, context);
-        return condition.Comparison switch
-        {
-            RuleComparison.Equal => Math.Abs(left - right) < 1e-9,
-            RuleComparison.NotEqual => Math.Abs(left - right) >= 1e-9,
-            RuleComparison.Less => left < right,
-            RuleComparison.LessOrEqual => left <= right,
-            RuleComparison.Greater => left > right,
-            RuleComparison.GreaterOrEqual => left >= right,
-            _ => throw new InvalidOperationException(
-                $"Unsupported comparison '{condition.Comparison}'.")
-        };
+        var operation = RuleComparisons.Find(condition.Comparison)
+            ?? throw new InvalidOperationException($"Unsupported comparison '{condition.Comparison}'.");
+        return operation.Evaluate(left, right);
     }
 
     private static double Resolve(RuleValue value, GameRuleContext context) => value.Kind switch

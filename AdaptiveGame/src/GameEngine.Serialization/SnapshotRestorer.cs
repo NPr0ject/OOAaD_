@@ -29,11 +29,8 @@ public static class SnapshotRestorer
 
         MigrationCompatibility.EnsureCompatible(snapshot, session.Definition, mode, options);
 
-        if (!string.Equals(snapshot.GameId, session.Definition.Id, StringComparison.Ordinal))
-        {
-            throw new InvalidOperationException(
-                $"Snapshot belongs to game '{snapshot.GameId}', not '{session.Definition.Id}'.");
-        }
+        GameIdentity.RequireMatch(snapshot.GameId, session.Definition.Id,
+            () => $"Snapshot belongs to game '{snapshot.GameId}', not '{session.Definition.Id}'.");
 
         if (session.World is not GameWorld world)
         {

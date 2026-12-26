@@ -54,11 +54,8 @@ public sealed class HotMigrationReplica
     {
         ArgumentNullException.ThrowIfNull(delta);
 
-        if (!string.Equals(delta.GameId, _snapshot.GameId, StringComparison.Ordinal))
-        {
-            throw new InvalidOperationException(
-                $"Delta belongs to game '{delta.GameId}', not '{_snapshot.GameId}'.");
-        }
+        GameIdentity.RequireMatch(delta.GameId, _snapshot.GameId,
+            () => $"Delta belongs to game '{delta.GameId}', not '{_snapshot.GameId}'.");
 
         if (delta.TargetSequence <= _snapshot.Sequence)
         {

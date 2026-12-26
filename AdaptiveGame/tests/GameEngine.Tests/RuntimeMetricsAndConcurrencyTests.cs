@@ -315,6 +315,22 @@ public sealed class RuntimeMetricsAndConcurrencyTests
     }
 
     [Fact]
+    public void Idempotency_key_preserves_canonical_numeric_spelling()
+    {
+        var queue = new CommandQueue(maxSize: 1);
+        queue.Enqueue("scope", "Move", new Dictionary<string, object?>
+        {
+            ["z"] = Array.Empty<int>(),
+            ["a"] = new object[] { 1, 1d, -0f, 2.5m, double.NaN, float.NaN,
+                double.NegativeInfinity, float.PositiveInfinity, 1e30 }
+        });
+
+        const string input = """scope|Move|{"a":[1,1.0,-0.0f,2.5m,NaN,NaNf,-Infinity,Infinityf,1E+30],"z":[]}""";
+        var expected = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(input));
+        Assert.Equal(Convert.ToHexString(expected), Assert.Single(queue.Snapshot()).IdempotencyKey);
+    }
+
+    [Fact]
     public void Idempotency_key_keeps_list_order_and_value_types_apart()
     {
         var queue = new CommandQueue(maxSize: 8);

@@ -121,6 +121,18 @@ public sealed class GameBuilder
         return this;
     }
 
+    /// <summary>
+    /// Проверять исход на этапе правил. Имя входит в отпечаток матча.
+    /// Для уничтожения используйте MarkDestroyedCommand: DestroyObjectCommand
+    /// уже выполняет собственную проверку до этапа правил.
+    /// </summary>
+    public GameBuilder WithWinCondition(string name, IWinCondition condition)
+    {
+        ArgumentNullException.ThrowIfNull(condition);
+        return WithRule(name, context => new CheckWinConditionCommand(
+            context.State, context.Objects, context.Events, condition).Execute());
+    }
+
     public GameBuilder WithRule(IGameRule rule)
     {
         _rules.Add(rule ?? throw new ArgumentNullException(nameof(rule)));

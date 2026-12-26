@@ -32,11 +32,8 @@ public static class MigrationCompatibility
                 "A compatible additive change can be enabled explicitly via MigrationOptions.AllowAdditive.");
         }
 
-        if (!string.Equals(snapshot.GameId, target.Id, StringComparison.Ordinal))
-        {
-            throw new InvalidOperationException(
-                $"Snapshot game '{snapshot.GameId}' does not match target game '{target.Id}'.");
-        }
+        GameIdentity.RequireMatch(snapshot.GameId, target.Id,
+            () => $"Snapshot game '{snapshot.GameId}' does not match target game '{target.Id}'.");
 
         var targetTypes = target.ObjectTypes.ToDictionary(
             type => type.Name,
@@ -55,38 +52,29 @@ public static class MigrationCompatibility
                 .Select(property => property.Name)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-            foreach (var property in snapshotType.Properties)
-            {
-                if (!targetProperties.Contains(property))
-                {
-                    throw new NotSupportedException(
-                        $"Cold migration rejected: target type '{targetType.Name}' " +
-                        $"has no property '{property}'.");
-                }
-            }
+            RequireMembers(snapshotType.Properties, targetProperties.Contains,
+                property => $"Cold migration rejected: target type '{targetType.Name}' has no property '{property}'.");
         }
 
-        foreach (var item in snapshot.Objects)
-        {
-            if (!targetTypes.ContainsKey(item.Type))
-            {
-                throw new NotSupportedException(
-                    $"Cold migration rejected: snapshot object '{item.Id}' " +
-                    $"has unknown type '{item.Type}'.");
-            }
-        }
+        RequireMembers(snapshot.Objects, item => targetTypes.ContainsKey(item.Type),
+            item => $"Cold migration rejected: snapshot object '{item.Id}' has unknown type '{item.Type}'.");
 
         var targetCapabilities = target.Capabilities
             .Select(capability => capability.Key)
             .ToHashSet(StringComparer.Ordinal);
 
-        foreach (var command in snapshot.PendingCommands)
+        RequireMembers(snapshot.PendingCommands, command => targetCapabilities.Contains(command.CommandKey),
+            command => $"Cold migration rejected: pending command '{command.CommandKey}' " +
+                       "is not registered in the target definition.");
+    }
+
+    private static void RequireMembers<T>(IEnumerable<T> values, Func<T, bool> exists, Func<T, string> error)
+    {
+        foreach (var value in values)
         {
-            if (!targetCapabilities.Contains(command.CommandKey))
+            if (!exists(value))
             {
-                throw new NotSupportedException(
-                    $"Cold migration rejected: pending command '{command.CommandKey}' " +
-                    "is not registered in the target definition.");
+                throw new NotSupportedException(error(value));
             }
         }
     }

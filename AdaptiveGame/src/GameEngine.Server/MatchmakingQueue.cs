@@ -72,12 +72,11 @@ public sealed class MatchmakingQueue(string? defaultRulesHash = null, Func<Lobby
         ArgumentException.ThrowIfNullOrWhiteSpace(rulesHash);
         lock (_tickets)
         {
-            if (_tickets.TryGetValue(accountId, out var existing) &&
-                (existing.Mode != mode || existing.RulesHash != rulesHash))
+            var number = JoinCore(accountId, rulesHash, mode);
+            if (number is null)
             {
                 return null;
             }
-            var number = Join(accountId, rulesHash, mode);
             TryPair(rulesHash, mode);
             return number;
         }
@@ -92,19 +91,27 @@ public sealed class MatchmakingQueue(string? defaultRulesHash = null, Func<Lobby
         }
         lock (_tickets)
         {
-            if (!_tickets.TryGetValue(accountId, out var ticket))
-            {
-                var rating = ratings?.GetRating(accountId) ?? 1000;
-                ticket = new Ticket(++_lastIssued, accountId, rulesHash, mode, rating, _clock.GetUtcNow());
-                _tickets.Add(accountId, ticket);
-                _ready.Remove(accountId);
-            }
-            else if (ticket.Mode != mode || rulesHash is not null && ticket.RulesHash != rulesHash)
-            {
-                throw new InvalidOperationException("Leave the queue before changing rules.");
-            }
-            return ticket.Number;
+            return JoinCore(accountId, rulesHash, mode)
+                ?? throw new InvalidOperationException("Leave the queue before changing rules.");
         }
+    }
+
+    // Caller holds the queue lock.
+    private long? JoinCore(string accountId, string? rulesHash, string? mode)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(accountId);
+        if (_tickets.TryGetValue(accountId, out var ticket))
+        {
+            return ticket.Mode == mode && (rulesHash is null || ticket.RulesHash == rulesHash)
+                ? ticket.Number
+                : null;
+        }
+
+        var rating = ratings?.GetRating(accountId) ?? 1000;
+        ticket = new Ticket(++_lastIssued, accountId, rulesHash, mode, rating, _clock.GetUtcNow());
+        _tickets.Add(accountId, ticket);
+        _ready.Remove(accountId);
+        return ticket.Number;
     }
 
     public LobbyPair? TryPair(string rulesHash, string? mode = null)

@@ -43,6 +43,15 @@ public readonly record struct DslToken(
 /// <summary>Line-oriented lexer. Newlines are separators only and are not emitted.</summary>
 public sealed class DslLexer
 {
+    private sealed record TokenRule(Func<char, bool> Starts, Func<DslLexer, int, int, DslToken> Read);
+
+    private static readonly TokenRule[] TokenRules =
+    {
+        new(c => char.IsLetter(c) || c == '_', (lexer, line, column) => lexer.ReadIdentifier(line, column)),
+        new(char.IsDigit, (lexer, line, column) => lexer.ReadNumber(line, column)),
+        new(c => c == '"', (lexer, line, column) => lexer.ReadString(line, column))
+    };
+
     private readonly string _source;
     private int _position;
     private int _line = 1;
@@ -66,33 +75,25 @@ public sealed class DslLexer
                 break;
             }
 
-            var line = _line;
-            var column = _column;
-            var current = Current;
-
-            if (char.IsLetter(current) || current == '_')
-            {
-                tokens.Add(ReadIdentifier(line, column));
-                continue;
-            }
-
-            if (char.IsDigit(current))
-            {
-                tokens.Add(ReadNumber(line, column));
-                continue;
-            }
-
-            if (current == '"')
-            {
-                tokens.Add(ReadString(line, column));
-                continue;
-            }
-
-            tokens.Add(ReadSymbol(line, column));
+            tokens.Add(ReadToken());
         }
 
         tokens.Add(new DslToken(DslTokenKind.EndOfFile, string.Empty, null, _line, _column));
         return tokens;
+    }
+
+    private DslToken ReadToken()
+    {
+        var current = Current;
+        foreach (var rule in TokenRules)
+        {
+            if (rule.Starts(current))
+            {
+                return rule.Read(this, _line, _column);
+            }
+        }
+
+        return ReadSymbol(_line, _column);
     }
 
     private bool IsAtEnd => _position >= _source.Length;

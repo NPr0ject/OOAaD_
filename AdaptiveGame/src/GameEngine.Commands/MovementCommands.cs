@@ -12,22 +12,13 @@ public sealed class CheckFuelCommand : ICommand
     {
         _adapters = adapters ?? throw new ArgumentNullException(nameof(adapters));
         _item = item ?? throw new ArgumentNullException(nameof(item));
-        if (amount <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(amount), "Fuel amount must be positive.");
-        }
-
-        _amount = amount;
+        _amount = ResourceRequirements.Fuel.ValidateAmount(amount);
     }
 
     public void Execute()
     {
         var fueled = _adapters.Create<IFueledObject>(_item);
-        if (fueled.Fuel < _amount)
-        {
-            throw new CommandRejectedException(
-                $"Object '{_item.Id}' has {fueled.Fuel} fuel, but {_amount} is required.");
-        }
+        ResourceRequirements.Fuel.EnsureAvailable(fueled, _item, _amount);
     }
 }
 
@@ -86,22 +77,13 @@ public sealed class SpendFuelCommand : ICommand
         _adapters = adapters ?? throw new ArgumentNullException(nameof(adapters));
         _item = item ?? throw new ArgumentNullException(nameof(item));
         _events = events ?? throw new ArgumentNullException(nameof(events));
-        if (amount <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(amount), "Fuel amount must be positive.");
-        }
-
-        _amount = amount;
+        _amount = ResourceRequirements.Fuel.ValidateAmount(amount);
     }
 
     public void Execute()
     {
         var fueled = _adapters.Create<IFueledObject>(_item);
-        if (fueled.Fuel < _amount)
-        {
-            throw new CommandRejectedException(
-                $"Object '{_item.Id}' has {fueled.Fuel} fuel, but {_amount} is required.");
-        }
+        ResourceRequirements.Fuel.EnsureAvailable(fueled, _item, _amount);
 
         fueled.Fuel -= _amount;
         _events.Publish(new GameEvent(
