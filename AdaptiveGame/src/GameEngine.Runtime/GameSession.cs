@@ -71,6 +71,8 @@ public sealed class GameSession
 
     public IGameEventSink Events { get; }
 
+    internal StepEventSink? StepEvents { get; init; }
+
     public GameMetrics Metrics { get; }
 
     public bool IsInitialized => _initialized;
@@ -247,8 +249,10 @@ public sealed class GameSession
         // Обработчик исключений (конспект: ExceptionHandler): стратегия решает,
         // повторять команду, записать в журнал или пробросить наверх.
         var attempt = 1;
+        InMemoryGameEventSink? pending;
         while (true)
         {
+            pending = StepEvents?.Begin();
             try
             {
                 using (GameScopes.Enter(Scope))
@@ -263,12 +267,16 @@ public sealed class GameSession
                         throw new CommandRejectedException($"Unknown capability '{envelope.CommandKey}'.");
                     }
 
-                    var resolved = Scope.Resolve(
-                        envelope.CommandKey,
-                        envelope.ToArguments(capability.ParameterNames));
-                    var command = resolved as ICommand
-                        ?? throw new InvalidOperationException(
-                            $"Dependency '{envelope.CommandKey}' did not resolve to {nameof(ICommand)}.");
+                    ICommand ResolveCommand() =>
+                        Scope.Resolve(envelope.CommandKey, envelope.ToArguments(capability.ParameterNames))
+                            as ICommand ?? throw new InvalidOperationException(
+                                $"Dependency '{envelope.CommandKey}' did not resolve to {nameof(ICommand)}.");
+
+                    // При атомарном шаге фабрика тоже может изменить мир.
+                    // Вызываем её после снимка, внутри WorldTransactionCommand.
+                    var command = pending is null
+                        ? ResolveCommand()
+                        : new DelegateCommand(() => ResolveCommand().Execute());
 
                     if (IsTransactionalRules)
                     {
@@ -278,7 +286,7 @@ public sealed class GameSession
                                 World,
                                 command,
                                 _queue,
-                                new GameRuleContext(World, Scope, Adapters, Events, envelope),
+                                new GameRuleContext(World, Scope, Adapters, StepEvents ?? Events, envelope),
                                 _ruleEngine.Rules).Execute();
                         }
                         catch (GameRuleException exception)
@@ -325,6 +333,10 @@ public sealed class GameSession
 
                 throw;
             }
+            finally
+            {
+                StepEvents?.End();
+            }
         }
 
         // Отказ действия уже обработан в цикле: здесь только успешный путь.
@@ -354,9 +366,18 @@ public sealed class GameSession
         // CommandsFailed (находка №10 из docs/reviewer-report.md §4.10).
         Metrics.OnCommandExecuted();
 
-        new TickCommand(World, Events).Execute();
+        new TickCommand(World, pending ?? Events).Execute();
         Metrics.OnTick();
         Metrics.SetStatus(World.Status);
+
+        // Доставка вне цикла Retry: сбой наблюдателя не должен повторять завершённую команду.
+        if (pending is not null)
+        {
+            foreach (var gameEvent in pending.Events)
+            {
+                Events.Publish(gameEvent);
+            }
+        }
 
         // Soft stop завершается, как только очередь опустела: команда
         // выполнена, новых команд больше не требуется.
