@@ -70,8 +70,16 @@ internal sealed class MatchInbox
             return new MatchReceipt(EnqueueStatus.RejectedInvalid, null);
         }
 
-        var result = Game.Session.Enqueue(command.Key,
-            new Dictionary<string, object?> { ["objectId"] = command.ObjectId }, command.IdempotencyKey);
+        var arguments = command.Arguments is null
+            ? new Dictionary<string, object?>(StringComparer.Ordinal)
+            : new Dictionary<string, object?>(command.Arguments, StringComparer.Ordinal);
+        var error = Game.ValidateArguments(command.ObjectId, command.Key, arguments);
+        if (error is not null || !arguments.TryAdd("objectId", command.ObjectId))
+        {
+            return new MatchReceipt(EnqueueStatus.RejectedInvalid, null)
+                { Error = error ?? "Reserved argument 'objectId'." };
+        }
+        var result = Game.Session.Enqueue(command.Key, arguments, command.IdempotencyKey);
         if (result.Envelope is { } envelope)
         {
             _history[envelope.Sequence] = new MatchOutcome(envelope.Sequence, "Accepted", Game.World.Tick, [], null);

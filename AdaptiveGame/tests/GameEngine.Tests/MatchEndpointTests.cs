@@ -17,6 +17,88 @@ public sealed class MatchEndpointTests
         Path.Combine(AppContext.BaseDirectory, "games", $"movement-{profile}.game");
 
     [Fact]
+    public async Task Required_and_optional_arguments_bind_by_name_before_admission()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "Fixtures", "arguments.game");
+        await using var app = MatchHttp.Build(["--server", "--file", path, "--urls", "http://127.0.0.1:0"]);
+        await app.StartAsync();
+        using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        const string url = "/api/matches/arguments/commands";
+        var move = new MatchCommand("Movement", "red", "one");
+        var scenario = app.Services.GetRequiredService<IMatchEndpoint>();
+        var delta = new { x = 4, y = 1 };
+        Assert.Equal(EnqueueStatus.RejectedInvalid, scenario.Submit("arguments", move)!.Status);
+        Assert.Equal(HttpStatusCode.BadRequest, (await http.PostAsJsonAsync(url, move)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await http.PostAsJsonAsync(url, new
+        {
+            move.Key, move.ObjectId, move.IdempotencyKey, arguments = new { amount = "3", delta }
+        })).StatusCode);
+        using var sent = await http.PostAsJsonAsync(url, new
+        {
+            move.Key, move.ObjectId, move.IdempotencyKey, arguments = new { amount = 3, delta }
+        });
+        Assert.Equal(HttpStatusCode.Accepted, sent.StatusCode);
+        var first = await WaitForResult(http, url + "/1");
+        AssertPosition(first, 1, 4, 1);
+        Assert.Equal(7, Assert.IsType<JsonElement>(first.Properties!["Fuel"]).GetDouble());
+
+        var args = new Dictionary<string, object?> { ["delta"] = Vector2.UnitX };
+        var second = move with { IdempotencyKey = "two", Arguments = args };
+        Assert.Equal(2L, scenario.Submit("arguments", second)!.Sequence);
+        args.Clear();
+        var result = await WaitForResult(http, url + "/2");
+        AssertPosition(result, 2, 5, 1);
+        Assert.Equal(6, Assert.IsType<JsonElement>(result.Properties!["Fuel"]).GetDouble());
+        await app.StopAsync();
+    }
+
+    [Fact]
+    public async Task Named_vectors_follow_the_target_signature_across_matches_and_restart()
+    {
+        var games = Path.Combine(AppContext.BaseDirectory, "games");
+        await using var app = MatchHttp.Build(["--server", "--file", Path.Combine(games, "starships.game"),
+            "--file", Path.Combine(games, "tanks.game"), "--urls", "http://127.0.0.1:0"]);
+        await app.StartAsync();
+        using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        const string first = "/api/matches/starships/commands";
+        const string second = "/api/matches/tanks/commands";
+        var vector = new { y = 2, x = 3 };
+        object Move(string objectId, object arguments, string idempotencyKey = "one") =>
+            new { arguments, key = "Movement", objectId, idempotencyKey };
+
+        foreach (var invalid in new object[]
+        {
+            new { cells = vector }, new { delta = "3" }, new { delta = new { x = 3 } },
+            new { delta = new { x = 3, y = false } }, new { ship = "other" }, new { objectId = "other" }
+        })
+        {
+            using var rejected = await http.PostAsJsonAsync(first, Move("ship-1", invalid));
+            Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+            Assert.Contains("RejectedInvalid", await rejected.Content.ReadAsStringAsync());
+        }
+        Assert.Equal(HttpStatusCode.NotFound, (await http.GetAsync(first + "/1")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await http.PostAsJsonAsync(second, Move("tank-1", new { delta = vector }))).StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted,
+            (await http.PostAsJsonAsync(first, Move("ship-1", new { delta = vector }))).StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted,
+            (await http.PostAsJsonAsync(second, Move("tank-1", new { cells = vector }))).StatusCode);
+        var initial = await WaitForResult(http, first + "/1");
+        AssertPosition(initial, 1, 3, 2);
+        Assert.Equal(99, Assert.IsType<JsonElement>(initial.Properties!["Fuel"]).GetDouble());
+        AssertPosition(await WaitForResult(http, second + "/1"), 1, 7, 4);
+
+        Assert.Equal(HttpStatusCode.NoContent,
+            (await http.PostAsync("/api/matches/starships/restart", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await http.PostAsJsonAsync(first, Move("ship-1", new { delta = true }, "two"))).StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted,
+            (await http.PostAsJsonAsync(first, new MatchCommand("Movement", "ship-1", "two"))).StatusCode);
+        AssertPosition(await WaitForResult(http, first + "/2"), 2, 4, 2);
+        await app.StopAsync();
+    }
+
+    [Fact]
     public async Task Restart_keeps_policy_history_and_rejected_sequence_without_replaying_a_step()
     {
         await using var app = MatchHttp.Build(["--server", "--file", FileFor("heading"),
@@ -271,9 +353,14 @@ public sealed class MatchEndpointTests
 
     private static void AssertMovement(MatchOutcome result, int tick, double x, double y)
     {
+        AssertPosition(result, tick, x, y);
+        Assert.Equal(new[] { "ObjectMoved", "TickCompleted" }, result.Events);
+    }
+
+    private static void AssertPosition(MatchOutcome result, int tick, double x, double y)
+    {
         Assert.Equal("Applied", result.Status);
         Assert.Equal(tick, result.Tick);
-        Assert.Equal(new[] { "ObjectMoved", "TickCompleted" }, result.Events);
         var position = Assert.IsType<JsonElement>(result.Properties!["Position"]);
         Assert.Equal(x, position.GetProperty("x").GetDouble(), 8);
         Assert.Equal(y, position.GetProperty("y").GetDouble(), 8);

@@ -267,7 +267,10 @@ public sealed class GameBuilder
             StepEvents = stepEvents
         };
 
-        return new GameBuildResult(definition, world, scope, session, initializationCommand);
+        return new GameBuildResult(definition, world, scope, session, initializationCommand)
+        {
+            ArgumentValidator = (type, key) => FindFactory(type, key)?.Target as ICapabilityArgumentValidator
+        };
     }
 
     public GameBuildResult BuildAndStart()
@@ -284,20 +287,14 @@ public sealed class GameBuilder
     {
         var item = context.RequireItem(arguments.FirstOrDefault());
 
-        if (_globalCapabilities.TryGetValue(key, out var globalFactory))
-        {
-            return globalFactory(context, item, arguments);
-        }
-
-        if (_objectTypes.TryGetValue(item.Type, out var objectType) &&
-            objectType.Capabilities.TryGetValue(key, out var typeFactory))
-        {
-            return typeFactory(context, item, arguments);
-        }
-
-        throw new CommandRejectedException(
+        var factory = FindFactory(item.Type, key) ?? throw new CommandRejectedException(
             $"Capability '{key}' is not defined for object type '{item.Type}'.");
+        return factory(context, item, arguments);
     }
+
+    private CapabilityCommandFactory? FindFactory(string type, string key) =>
+        _globalCapabilities.GetValueOrDefault(key) ??
+        _objectTypes.GetValueOrDefault(type)?.Capabilities.GetValueOrDefault(key);
 
     /// <summary>
     /// Имена и порядок параметров capability, объявленные её фабрикой. Это

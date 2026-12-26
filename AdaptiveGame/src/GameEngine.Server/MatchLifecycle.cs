@@ -3,8 +3,14 @@ using GameEngine.Runtime;
 
 namespace GameEngine.Server;
 
-public sealed record MatchCommand(string Key, string ObjectId, string IdempotencyKey);
-public sealed record MatchReceipt(EnqueueStatus Status, long? Sequence);
+public sealed record MatchCommand(string Key, string ObjectId, string IdempotencyKey)
+{
+    public IReadOnlyDictionary<string, object?>? Arguments { get; init; }
+}
+public sealed record MatchReceipt(EnqueueStatus Status, long? Sequence)
+{
+    public string? Error { get; init; }
+}
 public enum RestartStatus { Restarted, NotFound, Conflict }
 public sealed record MatchOutcome(long Sequence, string Status, int Tick,
     IReadOnlyList<string> Events, IReadOnlyDictionary<string, object?>? Properties);

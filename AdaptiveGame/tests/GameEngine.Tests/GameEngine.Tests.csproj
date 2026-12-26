@@ -53,6 +53,8 @@
 
   <ItemGroup>
     <None Include="../../games/movement-*.game" Link="games/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../games/starships.game;../../games/tanks.game" Link="games/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fixtures/arguments.game" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>
