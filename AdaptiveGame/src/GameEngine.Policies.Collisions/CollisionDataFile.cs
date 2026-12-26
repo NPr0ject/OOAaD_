@@ -38,12 +38,8 @@ public static class CollisionDataFile
 
     private static string FormatVector(int[] vector)
     {
-        if (vector.Length != 4)
-        {
-            throw new ArgumentException(
-                "Collision vector must have exactly 4 components [x, y, vx, vy].",
-                nameof(vector));
-        }
+        RequireVectorLength(vector.Length, () => new ArgumentException(
+            "Collision vector must have exactly 4 components [x, y, vx, vy].", nameof(vector)));
 
         return string.Create(CultureInfo.InvariantCulture,
             $"{vector[0]} {vector[1]} {vector[2]} {vector[3]}");
@@ -52,12 +48,17 @@ public static class CollisionDataFile
     private static int[] ParseVector(string line)
     {
         var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length != 4)
-        {
-            throw new FormatException(
-                $"Collision data line '{line}' must contain 4 integers [x, y, vx, vy].");
-        }
+        RequireVectorLength(parts.Length, () => new FormatException(
+            $"Collision data line '{line}' must contain 4 integers [x, y, vx, vy]."));
 
         return parts.Select(part => int.Parse(part, CultureInfo.InvariantCulture)).ToArray();
+    }
+
+    private static void RequireVectorLength(int count, Func<Exception> error)
+    {
+        if (count != 4)
+        {
+            throw error();
+        }
     }
 }
