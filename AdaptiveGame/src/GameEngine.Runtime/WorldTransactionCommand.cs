@@ -63,9 +63,7 @@ public sealed class WorldTransactionCommand : ICommand
     private readonly IGameWorld _world;
     private readonly ICommand _command;
     private readonly CommandQueue? _queue;
-    private readonly GameRuleContext? _ruleContext;
-    private readonly Action<GameRuleContext>? _applyRule;
-    private readonly RuleEngine _ruleEngine;
+    private readonly Action? _afterCommand;
 
     /// <summary>
     /// Создаёт декоратор. Правила задаются либо списком <see cref="IGameRule"/>
@@ -84,15 +82,18 @@ public sealed class WorldTransactionCommand : ICommand
         _world = world ?? throw new ArgumentNullException(nameof(world));
         _command = command ?? throw new ArgumentNullException(nameof(command));
         _queue = queue;
-        _ruleContext = ruleContext;
-        _applyRule = applyRule;
-        _ruleEngine = new RuleEngine(rules);
-
-        if ((applyRule is not null || _ruleEngine.Rules.Count > 0) && ruleContext is null)
+        var engine = new RuleEngine(rules);
+        if ((applyRule is not null || engine.Rules.Count > 0) && ruleContext is null)
         {
             throw new ArgumentNullException(
                 nameof(ruleContext),
                 "Rules require a rule context: pass the GameRuleContext the rules apply to.");
+        }
+
+        if (ruleContext is not null)
+        {
+            Action<GameRuleContext> apply = applyRule ?? engine.Apply;
+            _afterCommand = () => apply(ruleContext);
         }
     }
 
@@ -106,7 +107,7 @@ public sealed class WorldTransactionCommand : ICommand
         try
         {
             _command.Execute();
-            ApplyRules();
+            _afterCommand?.Invoke();
         }
         catch
         {
@@ -123,25 +124,6 @@ public sealed class WorldTransactionCommand : ICommand
             }
 
             throw;
-        }
-    }
-
-    private void ApplyRules()
-    {
-        if (_ruleContext is null)
-        {
-            return;
-        }
-
-        if (_applyRule is not null)
-        {
-            _applyRule(_ruleContext);
-            return;
-        }
-
-        if (_ruleEngine.Rules.Count > 0)
-        {
-            _ruleEngine.Apply(_ruleContext);
         }
     }
 
