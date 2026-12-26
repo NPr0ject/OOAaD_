@@ -1,6 +1,13 @@
 using GameEngine.Http;
 using GameEngine.Runtime;
 
+if (args.Contains("--accounts"))
+{
+    await using var accounts = await AccountHttp.BuildAsync(args);
+    await accounts.RunAsync();
+    return 0;
+}
+
 if (args.Contains("--server"))
 {
     await MatchHttp.RunAsync(args);
