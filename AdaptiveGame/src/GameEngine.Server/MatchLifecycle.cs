@@ -16,9 +16,11 @@ public enum RestartStatus { Restarted, NotFound, Conflict }
 public sealed record MatchOutcome(long Sequence, string Status, int Tick,
     IReadOnlyList<string> Events, IReadOnlyDictionary<string, object?>? Properties);
 
+public delegate bool LobbyControlPolicy(string team, IGameItem item);
+
 public interface IMatchEndpoint
 {
-    MatchReceipt? Submit(string matchId, MatchCommand command);
+    MatchReceipt? Submit(string matchId, MatchCommand command, string? accountId = null);
     MatchOutcome? Find(string matchId, long sequence);
     RestartStatus Restart(string matchId);
 }
@@ -64,7 +66,8 @@ public sealed class MatchLifecycle : IMatchEndpoint, IDisposable
     }
 
     public string StartLobbyMatch(LobbyPair pair, string profileId,
-        Func<string, IGameEventSink, GameBuilder> create, Action<GameBuildResult> beforeStart)
+        Func<string, IGameEventSink, GameBuilder> create, Action<GameBuildResult> beforeStart,
+        LobbyControlPolicy? control = null)
     {
         lock (_lifecycle)
         {
@@ -91,7 +94,7 @@ public sealed class MatchLifecycle : IMatchEndpoint, IDisposable
                 }
 
                 beforeStart(game);
-            });
+            }, control);
             if (!_matches.TryAdd(id, inbox))
             {
                 throw new InvalidOperationException("Invalid match ID.");
@@ -134,11 +137,11 @@ public sealed class MatchLifecycle : IMatchEndpoint, IDisposable
         lock (_lifecycle)
         {
             return _matches.TryGetValue(matchId, out var inbox) &&
-                (inbox.Players is not { } pair || pair.First == accountId || pair.Second == accountId);
+                inbox.CanAccess(accountId);
         }
     }
 
-    public MatchReceipt? Submit(string matchId, MatchCommand command)
+    public MatchReceipt? Submit(string matchId, MatchCommand command, string? accountId = null)
     {
         if (!_server.Inboxes.TryGetValue(matchId, out var inbox))
         {
@@ -149,7 +152,7 @@ public sealed class MatchLifecycle : IMatchEndpoint, IDisposable
         {
             return Volatile.Read(ref _closing) != 0
                 ? new MatchReceipt(EnqueueStatus.RejectedNotRunning, null)
-                : inbox.Submit(command);
+                : inbox.Submit(command, accountId);
         }
     }
 

@@ -10,13 +10,15 @@ namespace GameEngine.Server;
 /// не затёр параллельно принятое сообщение. У других матчей свои блокировки.</summary>
 internal sealed class MatchInbox
 {
+    private readonly LobbyControlPolicy _control;
     private readonly InMemoryGameEventSink _events = new();
     private readonly Func<IGameEventSink, GameBuilder> _create;
     private readonly Dictionary<long, MatchOutcome> _history = new();
 
     public MatchInbox(Func<IGameEventSink, GameBuilder> create, LobbyPair? players = null,
-        Action<GameBuildResult>? beforeStart = null)
+        Action<GameBuildResult>? beforeStart = null, LobbyControlPolicy? control = null)
     {
+        _control = control ?? SameTeam;
         _create = create;
         Players = players;
         Game = Build();
@@ -66,12 +68,30 @@ internal sealed class MatchInbox
         }
     }
 
-    public MatchReceipt Submit(MatchCommand command)
+    public bool CanAccess(string? accountId) =>
+        Players is not { } pair || pair.First == accountId || pair.Second == accountId;
+
+    private static bool SameTeam(string team, IGameItem item) =>
+        item.Properties.GetValueOrDefault("Team") is string objectTeam && team == objectTeam;
+
+    private bool CanControl(string? accountId, string objectId) =>
+        Players is null ||
+        (accountId is not null && CanAccess(accountId) &&
+         Game.World.PlayerTeams.TryGetValue(accountId, out var team) &&
+         Game.World.Find(objectId) is { } item && _control(team, item));
+
+    public MatchReceipt? Submit(MatchCommand command, string? accountId)
     {
         if (string.IsNullOrWhiteSpace(command.Key) || string.IsNullOrWhiteSpace(command.ObjectId)
             || string.IsNullOrWhiteSpace(command.IdempotencyKey))
         {
             return new MatchReceipt(EnqueueStatus.RejectedInvalid, null);
+        }
+
+        // Под Gate проверяем текущий мир до валидации DSL и резервирования ключа.
+        if (!CanControl(accountId, command.ObjectId))
+        {
+            return null;
         }
 
         var arguments = command.Arguments is null
