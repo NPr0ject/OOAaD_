@@ -1,0 +1,94 @@
+using System.Collections.Frozen;
+using GameEngine.Abstractions;
+using GameEngine.Commands;
+using GameEngine.Runtime;
+
+namespace GameEngine.Server;
+
+/// <summary>Приём и тик одного матча разделяют блокировку, чтобы откат очереди
+/// не затёр параллельно принятое сообщение. У других матчей свои блокировки.</summary>
+internal sealed class MatchInbox
+{
+    private readonly InMemoryGameEventSink _events = new();
+    private readonly Dictionary<long, MatchOutcome> _history = new();
+
+    public MatchInbox(Func<IGameEventSink, GameBuilder> create)
+    {
+        Game = create(_events)
+            .WithAtomicSteps()
+            .WithExceptionHandler(new ExceptionHandler { DefaultStrategy = new LogAndDropStrategy() })
+            .BuildAndStart();
+        _events.Clear();
+    }
+
+    public object Gate { get; } = new();
+    public GameBuildResult Game { get; }
+
+    public MatchReceipt Submit(MatchCommand command)
+    {
+        if (string.IsNullOrWhiteSpace(command.Key) || string.IsNullOrWhiteSpace(command.ObjectId)
+            || string.IsNullOrWhiteSpace(command.IdempotencyKey))
+        {
+            return new MatchReceipt(EnqueueStatus.RejectedInvalid, null);
+        }
+
+        var result = Game.Session.Enqueue(command.Key,
+            new Dictionary<string, object?> { ["objectId"] = command.ObjectId }, command.IdempotencyKey);
+        if (result.Envelope is { } envelope)
+        {
+            _history[envelope.Sequence] = new MatchOutcome(envelope.Sequence, "Accepted", Game.World.Tick, [], null);
+        }
+        return new MatchReceipt(result.Status, result.Envelope?.Sequence);
+    }
+
+    public MatchOutcome? Find(long sequence)
+    {
+        lock (Gate)
+        {
+            var outcome = _history.GetValueOrDefault(sequence);
+            // Матч мог завершиться на предыдущей команде, пока эта ждала в очереди.
+            return outcome is { Status: "Accepted" } && Game.World.Status != GameStatus.Running
+                ? outcome with { Status = "NotExecuted", Tick = Game.World.Tick }
+                : outcome;
+        }
+    }
+
+    // Вызывается воркером под Gate сразу после Tick, до следующей команды.
+    public void Record(TickResult result)
+    {
+        if (result.Envelope is not { } envelope)
+        {
+            return;
+        }
+
+        var status = result.Error switch
+        {
+            null => "Applied",
+            CommandRejectedException => "Rejected",
+            _ => "Failed"
+        };
+        var id = envelope.Arguments.GetValueOrDefault("objectId") as string;
+        var item = id is null ? null : Game.World.Find(id);
+        var properties = item?.Properties
+            .Where(pair => pair.Value is string or bool or int or long or double or Vector2 or Angle)
+            .ToFrozenDictionary();
+        var events = _events.Events.Select(e => e.Type)
+            .Where(type => type != "GameSoftStopped").ToList().AsReadOnly();
+        _history[envelope.Sequence] = new MatchOutcome(envelope.Sequence, status, Game.World.Tick,
+            events, properties);
+        _events.Clear();
+        _history.Remove(envelope.Sequence - Game.Session.Queue.MaxSize);
+    }
+
+    public void Close()
+    {
+        lock (Gate)
+        {
+            if (Game.World.Status == GameStatus.Running)
+            {
+                Game.Session.RequestSoftStop();
+                _events.Clear();
+            }
+        }
+    }
+}

@@ -1,6 +1,12 @@
 using GameEngine.Http;
 using GameEngine.Runtime;
 
+if (args.Contains("--server"))
+{
+    await MatchHttp.RunAsync(args);
+    return 0;
+}
+
 var fileIndex = Array.IndexOf(args, "--file");
 if (fileIndex < 0 || fileIndex + 1 >= args.Length)
 {
