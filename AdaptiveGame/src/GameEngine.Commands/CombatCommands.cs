@@ -12,22 +12,13 @@ public sealed class CheckAmmoCommand : ICommand
     {
         _adapters = adapters ?? throw new ArgumentNullException(nameof(adapters));
         _item = item ?? throw new ArgumentNullException(nameof(item));
-        if (amount <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(amount), "Ammo amount must be positive.");
-        }
-
-        _amount = amount;
+        _amount = ResourceRequirements.Ammo.ValidateAmount(amount);
     }
 
     public void Execute()
     {
         var armed = _adapters.Create<IArmedObject>(_item);
-        if (armed.Ammo < _amount)
-        {
-            throw new CommandRejectedException(
-                $"Object '{_item.Id}' has {armed.Ammo} ammo, but {_amount} is required.");
-        }
+        ResourceRequirements.Ammo.EnsureAvailable(armed, _item, _amount);
     }
 }
 
@@ -47,22 +38,13 @@ public sealed class SpendAmmoCommand : ICommand
         _adapters = adapters ?? throw new ArgumentNullException(nameof(adapters));
         _item = item ?? throw new ArgumentNullException(nameof(item));
         _events = events ?? throw new ArgumentNullException(nameof(events));
-        if (amount <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(amount), "Ammo amount must be positive.");
-        }
-
-        _amount = amount;
+        _amount = ResourceRequirements.Ammo.ValidateAmount(amount);
     }
 
     public void Execute()
     {
         var armed = _adapters.Create<IArmedObject>(_item);
-        if (armed.Ammo < _amount)
-        {
-            throw new CommandRejectedException(
-                $"Object '{_item.Id}' has {armed.Ammo} ammo, but {_amount} is required.");
-        }
+        ResourceRequirements.Ammo.EnsureAvailable(armed, _item, _amount);
 
         armed.Ammo -= _amount;
         _events.Publish(new GameEvent(
