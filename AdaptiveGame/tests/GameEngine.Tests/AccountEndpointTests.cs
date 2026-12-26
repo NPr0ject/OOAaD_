@@ -80,6 +80,9 @@ public sealed class AccountEndpointTests
             var root = new Uri(Assert.Single(app.Urls));
             using var first = new HttpClient { BaseAddress = root };
             using var second = new HttpClient { BaseAddress = root };
+            const string invite = queue + "/invitation";
+            using var outsider = new HttpClient { BaseAddress = root };
+            Assert.Equal(HttpStatusCode.Unauthorized, (await outsider.GetAsync(invite)).StatusCode);
             Assert.Equal(HttpStatusCode.Unauthorized, (await first.PutAsync(queue, null)).StatusCode);
             Assert.Equal(HttpStatusCode.Unauthorized, (await first.DeleteAsync(queue)).StatusCode);
             foreach (var (http, email) in new[] { (first, "one@example.test"), (second, "two@example.test") })
@@ -97,9 +100,31 @@ public sealed class AccountEndpointTests
 
             Assert.All(await Task.WhenAll(Join(first), Join(first)), id => Assert.Equal(1L, id));
             Assert.Equal(2L, await Join(second));
+            var old = Assert.IsType<LobbyInvitation>(await first.GetFromJsonAsync<LobbyInvitation>(invite));
             Assert.Equal(HttpStatusCode.NoContent, (await first.DeleteAsync(queue)).StatusCode);
             Assert.Equal(2L, await Join(second));
             Assert.Equal(3L, await Join(first));
+            var current = Assert.IsType<LobbyInvitation>(await second.GetFromJsonAsync<LobbyInvitation>(invite));
+            Assert.NotEqual(old.LobbyId, current.LobbyId);
+            Assert.Equal(current, await first.GetFromJsonAsync<LobbyInvitation>(invite));
+            Assert.Equal(HttpStatusCode.NotFound, (await first.PutAsync($"{invite}/{old.LobbyId}", null)).StatusCode);
+            var accept = $"{invite}/{current.LobbyId}";
+            Assert.Equal(HttpStatusCode.Unauthorized, (await outsider.PutAsync(accept, null)).StatusCode);
+            await ExpectPost(outsider, "register", "third@example.test", password, HttpStatusCode.Created);
+            await ExpectPost(outsider, "login", "third@example.test", password, HttpStatusCode.NoContent);
+            var owner = await first.GetFromJsonAsync<AccountView>("/api/accounts/me");
+            Assert.Equal(HttpStatusCode.NotFound, (await outsider.GetAsync($"{invite}?accountId={owner!.Id}")).StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, (await outsider.PutAsync($"{accept}?accountId={owner.Id}", null)).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await first.PutAsync(accept, null)).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await first.PutAsync(accept, null)).StatusCode);
+            Assert.Equal(new LobbyInvitation(current.LobbyId, true, false), await first.GetFromJsonAsync<LobbyInvitation>(invite));
+            Assert.Equal(new LobbyInvitation(current.LobbyId, false, false), await second.GetFromJsonAsync<LobbyInvitation>(invite));
+            Assert.Equal(HttpStatusCode.OK, (await second.PutAsync(accept, null)).StatusCode);
+            var ready = new LobbyInvitation(current.LobbyId, true, true);
+            Assert.Equal(ready, await first.GetFromJsonAsync<LobbyInvitation>(invite));
+            Assert.Equal(ready, await second.GetFromJsonAsync<LobbyInvitation>(invite));
+            Assert.Equal(HttpStatusCode.OK, (await second.PutAsync(accept, null)).StatusCode);
+            Assert.Equal(ready, await second.GetFromJsonAsync<LobbyInvitation>(invite));
             await app.StopAsync();
         }
         finally
