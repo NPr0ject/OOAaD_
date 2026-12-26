@@ -1,11 +1,17 @@
 using GameEngine.Abstractions;
 using GameEngine.Adapters;
 using GameEngine.Commands;
+using GameEngine.Demo;
 using GameEngine.Dsl;
 using GameEngine.Hosting;
 using GameEngine.IoC;
 using GameEngine.Policies.SpaceArena;
 using GameEngine.Runtime;
+
+if (args.Contains("--migration-replica"))
+{
+    return MigrationReplicaWorker.Run(args);
+}
 
 var dslFiles = GetDslFiles(args);
 if (dslFiles.Count > 0)
@@ -56,7 +62,7 @@ if (dslFiles.Count > 0)
             {
                 Console.Error.WriteLine($"{game.Definition.Id}: expected object '{request.Id}' and Movement capability.");
                 Environment.ExitCode = 1;
-                return;
+                return 0;
             }
 
             var accepted = game.Session.Enqueue("Movement",
@@ -83,7 +89,7 @@ if (dslFiles.Count > 0)
         }
     }
 
-    return;
+    return 0;
 }
 
 var adapters = AdapterFactoryBuilder.Create();
@@ -192,3 +198,5 @@ static IReadOnlyList<string> GetDslFiles(string[] args)
 
     return files;
 }
+
+return 0;
