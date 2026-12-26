@@ -69,6 +69,8 @@ public static class AccountHttp
             if (withMatches)
             {
                 MatchHttp.MapMatches(app, requireAccount: true);
+                app.MapGet("/api/matchmaking/modes", (ModeCatalog catalog) => Results.Ok(catalog))
+                    .RequireAuthorization();
                 var queue = app.MapGroup("/api/matchmaking/queue").RequireAuthorization();
                 queue.MapPut("/me", JoinQueue);
                 queue.MapDelete("/me", LeaveQueue);
@@ -128,10 +130,22 @@ public static class AccountHttp
     }
 
     private static async Task<IResult> JoinQueue(HttpContext context, UserManager<IdentityUser> users,
-        MatchmakingQueue queue)
+        MatchmakingQueue queue, ModeCatalog catalog, string? mode)
     {
         var account = await users.GetUserAsync(context.User);
-        return account is null ? Results.Unauthorized() : Results.Ok(new { ticket = queue.Join(account.Id) });
+        if (account is null)
+        {
+            return Results.Unauthorized();
+        }
+        var selected = catalog.Modes.SingleOrDefault(m => m.Name == (mode ?? catalog.DefaultMode));
+        if (selected is null)
+        {
+            return Results.BadRequest(new { error = "Unknown mode." });
+        }
+        var ticket = queue.TryJoinMode(account.Id, selected.Name, selected.RulesHash);
+        return ticket is null
+            ? Results.Conflict(new { error = "Leave the queue before changing mode." })
+            : Results.Ok(new { ticket, mode = selected.Name });
     }
 
     private static async Task<IResult> LeaveQueue(HttpContext context, UserManager<IdentityUser> users,

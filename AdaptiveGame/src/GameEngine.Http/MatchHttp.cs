@@ -10,6 +10,9 @@ using Microsoft.AspNetCore.Identity;
 
 namespace GameEngine.Http;
 
+internal sealed record MatchMode(string Name, string Profile, string RulesHash);
+internal sealed record ModeCatalog(string DefaultMode, IReadOnlyList<MatchMode> Modes);
+
 public static class MatchHttp
 {
     public static async Task RunAsync(string[] args)
@@ -58,23 +61,32 @@ public static class MatchHttp
             StringComparer.Ordinal);
         var builder = WebApplication.CreateBuilder(hostArgs.ToArray());
         ConfigureLocalBinding(builder);
-        var primaryId = Path.GetFileNameWithoutExtension(files[0]);
-        var primary = profiles[primaryId];
+        var defaultMode = Path.GetFileNameWithoutExtension(files[0]);
+        builder.Services.AddSingleton(services =>
+        {
+            var matches = services.GetRequiredService<MatchLifecycle>();
+            return new ModeCatalog(defaultMode, profiles.Select(p =>
+                new MatchMode(p.Key, p.Value.Definition.Id, matches.GetProfileRulesHash(p.Key))).ToArray());
+        });
         builder.Services.AddSingleton(_ => new MatchLifecycle(profiles.Select(p =>
             new Func<IGameEventSink, GameBuilder>(events => p.Value.Create(p.Key, events)))));
         builder.Services.AddSingleton<IMatchEndpoint>(services => services.GetRequiredService<MatchLifecycle>());
         builder.Services.AddSingleton(services =>
         {
             var matches = services.GetRequiredService<MatchLifecycle>();
-            return new MatchmakingQueue(matches.GetProfileRulesHash(primaryId), pair =>
-                matches.StartLobbyMatch(pair, primaryId, primary.Create, game =>
+            return new MatchmakingQueue(matches.GetProfileRulesHash(defaultMode), pair =>
+            {
+                var mode = pair.Mode ?? defaultMode;
+                var profile = profiles[mode];
+                return matches.StartLobbyMatch(pair, mode, profile.Create, game =>
                 {
                     var events = game.Session.Events;
-                    new SelectModeCommand(game.World, events, primary.Definition.Id).Execute();
+                    new SelectModeCommand(game.World, events, mode).Execute();
                     new DistributeTeamsCommand(game.World, events, [pair.First, pair.Second],
                         game.Definition.Teams.Select(team => team.Name).ToArray()).Execute();
                     new StartLobbyCommand(game.World, events).Execute();
-                }));
+                });
+            }, defaultMode);
         });
         return builder;
     }

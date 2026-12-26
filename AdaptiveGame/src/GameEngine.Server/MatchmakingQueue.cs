@@ -1,17 +1,19 @@
 namespace GameEngine.Server;
 
-public sealed record LobbyPair(long Id, string RulesHash, string First, string Second);
+public sealed record LobbyPair(long Id, string RulesHash, string First, string Second, string? Mode = null);
 public sealed record LobbyInvitation(long LobbyId, bool Accepted, bool Ready)
 {
     public string? MatchId { get; init; }
+    public string? Mode { get; init; }
 }
 
 public sealed class LobbyStartException(Exception cause) : Exception("Match could not be started.", cause);
 
 /// <summary>Одна заявка на игрока. Номер фиксирует порядок входа в пределах процесса.</summary>
-public sealed class MatchmakingQueue(string? defaultRulesHash = null, Func<LobbyPair, string>? start = null)
+public sealed class MatchmakingQueue(string? defaultRulesHash = null, Func<LobbyPair, string>? start = null,
+    string? defaultMode = null)
 {
-    private sealed record Ticket(long Number, string AccountId, string? RulesHash)
+    private sealed record Ticket(long Number, string AccountId, string? RulesHash, string? Mode)
     {
         public LobbyPair? Lobby { get; set; }
         public bool Accepted { get; set; }
@@ -26,10 +28,10 @@ public sealed class MatchmakingQueue(string? defaultRulesHash = null, Func<Lobby
     {
         lock (_tickets)
         {
-            var number = Join(accountId, defaultRulesHash);
+            var number = Join(accountId, defaultRulesHash, defaultMode);
             if (defaultRulesHash is not null)
             {
-                TryPair(defaultRulesHash);
+                TryPair(defaultRulesHash, defaultMode);
             }
             return number;
         }
@@ -44,13 +46,32 @@ public sealed class MatchmakingQueue(string? defaultRulesHash = null, Func<Lobby
                 return ready;
             }
             return _tickets.TryGetValue(accountId, out var ticket) && ticket.Lobby is { } lobby
-                ? new LobbyInvitation(lobby.Id, ticket.Accepted, false)
+                ? new LobbyInvitation(lobby.Id, ticket.Accepted, false) { Mode = lobby.Mode }
                 : null;
         }
     }
 
     /// <summary>Версию передаёт сервер. Заявки без версии пока не участвуют в подборе.</summary>
-    public long Join(string accountId, string? rulesHash)
+    public long Join(string accountId, string? rulesHash) => Join(accountId, rulesHash, null);
+
+    public long? TryJoinMode(string accountId, string mode, string rulesHash)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(mode);
+        ArgumentException.ThrowIfNullOrWhiteSpace(rulesHash);
+        lock (_tickets)
+        {
+            if (_tickets.TryGetValue(accountId, out var existing) &&
+                (existing.Mode != mode || existing.RulesHash != rulesHash))
+            {
+                return null;
+            }
+            var number = Join(accountId, rulesHash, mode);
+            TryPair(rulesHash, mode);
+            return number;
+        }
+    }
+
+    private long Join(string accountId, string? rulesHash, string? mode)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(accountId);
         if (rulesHash is not null)
@@ -61,11 +82,11 @@ public sealed class MatchmakingQueue(string? defaultRulesHash = null, Func<Lobby
         {
             if (!_tickets.TryGetValue(accountId, out var ticket))
             {
-                ticket = new Ticket(++_lastIssued, accountId, rulesHash);
+                ticket = new Ticket(++_lastIssued, accountId, rulesHash, mode);
                 _tickets.Add(accountId, ticket);
                 _ready.Remove(accountId);
             }
-            else if (rulesHash is not null && ticket.RulesHash != rulesHash)
+            else if (ticket.Mode != mode || rulesHash is not null && ticket.RulesHash != rulesHash)
             {
                 throw new InvalidOperationException("Leave the queue before changing rules.");
             }
@@ -73,19 +94,19 @@ public sealed class MatchmakingQueue(string? defaultRulesHash = null, Func<Lobby
         }
     }
 
-    public LobbyPair? TryPair(string rulesHash)
+    public LobbyPair? TryPair(string rulesHash, string? mode = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(rulesHash);
         lock (_tickets)
         {
             var pair = _tickets.Values
-                .Where(t => t.Lobby is null && t.RulesHash == rulesHash)
+                .Where(t => t.Lobby is null && t.Mode == mode && t.RulesHash == rulesHash)
                 .OrderBy(t => t.Number).Take(2).ToArray();
             if (pair.Length < 2)
             {
                 return null;
             }
-            var lobby = new LobbyPair(++_lastLobby, rulesHash, pair[0].AccountId, pair[1].AccountId);
+            var lobby = new LobbyPair(++_lastLobby, rulesHash, pair[0].AccountId, pair[1].AccountId, mode);
             pair[0].Lobby = pair[1].Lobby = lobby;
             return lobby;
         }
@@ -111,7 +132,7 @@ public sealed class MatchmakingQueue(string? defaultRulesHash = null, Func<Lobby
             LobbyInvitation ready;
             try
             {
-                ready = new LobbyInvitation(lobby.Id, true, true) { MatchId = start?.Invoke(lobby) };
+                ready = new LobbyInvitation(lobby.Id, true, true) { Mode = lobby.Mode, MatchId = start?.Invoke(lobby) };
             }
             catch (Exception error)
             {
@@ -134,9 +155,9 @@ public sealed class MatchmakingQueue(string? defaultRulesHash = null, Func<Lobby
                 var other = _tickets[lobby.First == accountId ? lobby.Second : lobby.First];
                 other.Lobby = null;
                 other.Accepted = false;
-                if (defaultRulesHash == lobby.RulesHash)
+                if (lobby.Mode is not null || defaultRulesHash == lobby.RulesHash)
                 {
-                    TryPair(lobby.RulesHash);
+                    TryPair(lobby.RulesHash, lobby.Mode);
                 }
             }
         }
