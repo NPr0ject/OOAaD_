@@ -26,13 +26,14 @@ public sealed class DslCompiler
         var tokens = new DslLexer(source).Tokenize();
         var game = new DslParser(tokens).Parse();
         EnsureUnique(game.Capabilities.Select(c => c.Key), "capability", line: 0);
+        var fingerprintInput = source;
         if (league is not null)
         {
             game = league.Apply(game);
+            fingerprintInput = league.FingerprintInput + "\n" + source;
         }
 
         Validate(game, league);
-        var fingerprintInput = league is null ? source : league.FingerprintInput + "\n" + source;
         var behaviorFingerprint = Convert.ToHexString(
             SHA256.HashData(Encoding.UTF8.GetBytes(fingerprintInput)));
         return CompileValidated(game, behaviorFingerprint);
@@ -81,43 +82,29 @@ public sealed class DslCompiler
         {
             foreach (var interfaceName in @object.Implements)
             {
-                if (!interfaces.ContainsKey(interfaceName))
-                {
-                    throw new DslValidationException(
-                        $"Object '{@object.Name}' implements unknown interface '{interfaceName}'.",
-                        @object.Line);
-                }
+                RequireDeclaration(interfaces, interfaceName, @object.Line,
+                    () => $"Object '{@object.Name}' implements unknown interface '{interfaceName}'.");
             }
         }
 
         foreach (var initial in game.InitialObjects)
         {
-            if (!objects.ContainsKey(initial.TypeName))
-            {
-                throw new DslValidationException(
-                    $"Initial object '{initial.Id}' has unknown type '{initial.TypeName}'.",
-                    initial.Line);
-            }
+            RequireDeclaration(objects, initial.TypeName, initial.Line,
+                () => $"Initial object '{initial.Id}' has unknown type '{initial.TypeName}'.");
         }
 
         foreach (var capability in game.Capabilities)
         {
             if (capability.PolicyTarget is { } target)
             {
-                if (!objects.ContainsKey(target))
-                {
-                    throw new DslValidationException($"Unknown policy target '{target}'.", capability.Line);
-                }
+                RequireDeclaration(objects, target, capability.Line,
+                    () => $"Unknown policy target '{target}'.");
 
                 continue;
             }
 
-            if (!commands.TryGetValue(capability.CommandName, out var command))
-            {
-                throw new DslValidationException(
-                    $"Capability '{capability.Key}' references unknown command '{capability.CommandName}'.",
-                    capability.Line);
-            }
+            var command = RequireDeclaration(commands, capability.CommandName, capability.Line,
+                () => $"Capability '{capability.Key}' references unknown command '{capability.CommandName}'.");
 
             if (command.Parameters.Count == 0 ||
                 IsScalarType(command.Parameters[0].TypeName))
@@ -259,11 +246,8 @@ public sealed class DslCompiler
         {
             if (capability.PolicyTarget is { } target)
             {
-                if (!_policies.TryGetValue(capability.CommandName, out var bind))
-                {
-                    throw new DslValidationException(
-                        $"Unknown policy '{capability.CommandName}' for '{target}'.", capability.Line);
-                }
+                var bind = RequireDeclaration(_policies, capability.CommandName, capability.Line,
+                    () => $"Unknown policy '{capability.CommandName}' for '{target}'.");
 
                 try
                 {
@@ -401,6 +385,17 @@ public sealed class DslCompiler
 
     private static bool IsScalarType(string typeName) =>
         typeName is "Number" or "Boolean" or "String" or "Vector2";
+
+    private static T RequireDeclaration<T>(
+        IReadOnlyDictionary<string, T> declarations, string name, int line, Func<string> error)
+    {
+        if (!declarations.TryGetValue(name, out var declaration))
+        {
+            throw new DslValidationException(error(), line);
+        }
+
+        return declaration;
+    }
 
     private static void EnsureUnique(IEnumerable<string> names, string kind, int line)
     {
