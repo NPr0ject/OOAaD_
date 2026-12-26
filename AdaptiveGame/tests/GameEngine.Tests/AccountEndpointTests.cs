@@ -119,12 +119,35 @@ public sealed class AccountEndpointTests
             Assert.Equal(HttpStatusCode.OK, (await first.PutAsync(accept, null)).StatusCode);
             Assert.Equal(new LobbyInvitation(current.LobbyId, true, false), await first.GetFromJsonAsync<LobbyInvitation>(invite));
             Assert.Equal(new LobbyInvitation(current.LobbyId, false, false), await second.GetFromJsonAsync<LobbyInvitation>(invite));
-            Assert.Equal(HttpStatusCode.OK, (await second.PutAsync(accept, null)).StatusCode);
-            var ready = new LobbyInvitation(current.LobbyId, true, true);
+            var responses = await Task.WhenAll(second.PutAsync(accept, null), second.PutAsync(accept, null));
+            Assert.All(responses, response => Assert.Equal(HttpStatusCode.OK, response.StatusCode));
+            var ready = Assert.IsType<LobbyInvitation>(await responses[0].Content.ReadFromJsonAsync<LobbyInvitation>());
+            Assert.True(ready.Ready && ready.Accepted);
+            Assert.False(string.IsNullOrWhiteSpace(ready.MatchId));
+            Assert.Equal(ready, await responses[1].Content.ReadFromJsonAsync<LobbyInvitation>());
             Assert.Equal(ready, await first.GetFromJsonAsync<LobbyInvitation>(invite));
             Assert.Equal(ready, await second.GetFromJsonAsync<LobbyInvitation>(invite));
             Assert.Equal(HttpStatusCode.OK, (await second.PutAsync(accept, null)).StatusCode);
             Assert.Equal(ready, await second.GetFromJsonAsync<LobbyInvitation>(invite));
+            var match = $"/api/matches/{ready.MatchId}";
+            var move = new MatchCommand("Movement", "red", "first");
+            Assert.Equal(HttpStatusCode.NotFound, (await outsider.PostAsJsonAsync(match + "/commands", move)).StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, (await outsider.PostAsync(match + "/restart", null)).StatusCode);
+            Assert.Equal(HttpStatusCode.Accepted, (await first.PostAsJsonAsync(match + "/commands", move)).StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, (await outsider.GetAsync(match + "/commands/1")).StatusCode);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            MatchOutcome? outcome;
+            do
+            {
+                await Task.Delay(10, timeout.Token);
+                outcome = await second.GetFromJsonAsync<MatchOutcome>(match + "/commands/1", timeout.Token);
+                Assert.NotNull(outcome);
+            } while (outcome.Status == "Accepted");
+            Assert.Equal("Applied", outcome.Status);
+            Assert.Equal(1, outcome.Tick);
+            Assert.Equal(HttpStatusCode.NoContent, (await second.PostAsync(match + "/restart", null)).StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, (await outsider.GetAsync(match + "/commands/1")).StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, (await first.GetAsync("/api/matches/movement-heading/commands/1")).StatusCode);
             await app.StopAsync();
         }
         finally

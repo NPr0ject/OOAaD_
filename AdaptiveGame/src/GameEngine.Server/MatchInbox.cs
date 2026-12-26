@@ -14,15 +14,19 @@ internal sealed class MatchInbox
     private readonly Func<IGameEventSink, GameBuilder> _create;
     private readonly Dictionary<long, MatchOutcome> _history = new();
 
-    public MatchInbox(Func<IGameEventSink, GameBuilder> create)
+    public MatchInbox(Func<IGameEventSink, GameBuilder> create, LobbyPair? players = null,
+        Action<GameBuildResult>? beforeStart = null)
     {
         _create = create;
+        Players = players;
         Game = Build();
+        beforeStart?.Invoke(Game);
         Game.Session.Start();
         _events.Clear();
     }
 
     public object Gate { get; } = new();
+    public LobbyPair? Players { get; }
     public GameBuildResult Game { get; private set; }
 
     public GameBuildResult Build() => _create(_events)
