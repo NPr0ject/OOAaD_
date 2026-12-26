@@ -175,6 +175,20 @@ dotnet run --project AdaptiveGame/src/GameEngine.Demo -c Release -- run --file A
 `MatchIsolationTests` проверяет оба порядка загрузки файлов и повторную
 отправку первого ID после второго шага. Повтор отклоняется в каждой очереди.
 
+### Вычисляемая скорость
+
+Запустите один шаг для двух объектов без сохранённого свойства Velocity.
+
+```powershell
+dotnet run --project AdaptiveGame/src/GameEngine.Demo -c Release -- run --file AdaptiveGame/games/movement-heading.game --file AdaptiveGame/games/movement-tracks.game --move=red
+```
+
+Для `heading.v1` четверть оборота и скорость 4 дают позицию около (0, 4).
+Малая ненулевая координата X получается при вычислении косинуса.
+Для `tracks.v1` направление (2, 0) и скорость 3 дают (6, 0).
+Каждый журнал содержит одно событие ObjectMoved. Оба случая используют
+MoveForwardCommand с разными [контрактами адаптера](docs/dsl.md#действие-из-библиотеки-политик).
+
 ### Минимальный HTTP-хост
 
 ```powershell

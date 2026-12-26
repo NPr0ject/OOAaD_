@@ -62,7 +62,10 @@ public sealed record DslCommandDefinition(
     IReadOnlyList<DslStatement> Body,
     int Line);
 
-public sealed record DslCapability(string Key, string CommandName, int Line);
+public sealed record DslCapability(string Key, string CommandName, int Line)
+{
+    public string? PolicyTarget { get; init; }
+}
 
 public sealed record DslInitialObject(string Id, string TypeName, int Line);
 

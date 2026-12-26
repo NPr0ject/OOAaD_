@@ -239,6 +239,20 @@ public sealed class DslParser
         var line = Current.Line;
         var key = (string)Expect(DslTokenKind.String, "Expected capability key string.").Value!;
         Expect(DslTokenKind.Assign, "Expected '=' after capability key.");
+        if (Match(DslTokenKind.String))
+        {
+            var policy = (string)Previous.Value!;
+            if (!MatchWord("on"))
+            {
+                throw Error(Current, "Expected 'on' and an object type after policy key.");
+            }
+
+            return new DslCapability(key, policy, line)
+            {
+                PolicyTarget = ParseQualifiedName("Expected policy target type.")
+            };
+        }
+
         var commandName = ExpectIdentifier("Expected command name after '='.").Text;
         return new DslCapability(key, commandName, line);
     }

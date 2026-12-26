@@ -4,21 +4,21 @@ using GameEngine.Commands;
 using GameEngine.Dsl;
 using GameEngine.Hosting;
 using GameEngine.IoC;
+using GameEngine.Policies.SpaceArena;
 using GameEngine.Runtime;
-
-var adapters = AdapterFactoryBuilder.Create();
 
 var dslFiles = GetDslFiles(args);
 if (dslFiles.Count > 0)
 {
-    var compiler = new DslCompiler();
+    var compiler = new DslCompiler(MovementPolicies.Bindings);
     var games = new List<(GameBuildResult Game, InMemoryGameEventSink Log)>();
 
     foreach (var dslFile in dslFiles)
     {
         var compiled = compiler.CompileFile(dslFile);
         var log = new InMemoryGameEventSink();
-        var game = new GameBuilder(compiled.Definition.Id, adapters, log)
+        var matchAdapters = AdapterFactoryBuilder.Create(typeof(MovementPolicies).Assembly);
+        var game = new GameBuilder(compiled.Definition.Id, matchAdapters, log)
             .WithCompiledGame(compiled)
             .BuildAndStart();
         games.Add((game, log));
@@ -59,9 +59,9 @@ if (dslFiles.Count > 0)
 
             var tick = game.Session.Tick();
             item.Properties.TryGetValue("Position", out var position);
-            item.Properties.TryGetValue("Fuel", out var fuel);
+            var fuelText = item.Properties.TryGetValue("Fuel", out var fuel) ? $", fuel={fuel}" : "";
             Console.WriteLine($"{game.Definition.Id} {request.Key} {item.Id}: " +
-                $"tick={game.World.Tick}, position={position}, fuel={fuel}, " +
+                $"tick={game.World.Tick}, position={position}{fuelText}, " +
                 $"result={tick.Error?.Message ?? (tick.CommandExecuted ? "ok" : "not executed")}");
         }
     }
@@ -77,6 +77,7 @@ if (dslFiles.Count > 0)
     return;
 }
 
+var adapters = AdapterFactoryBuilder.Create();
 var events = new InMemoryGameEventSink();
 var shipGame = new GameBuilder("starships", adapters, events)
     .WithTeam("red")
