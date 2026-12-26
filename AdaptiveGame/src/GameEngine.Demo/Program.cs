@@ -6,22 +6,22 @@ using GameEngine.Hosting;
 using GameEngine.IoC;
 using GameEngine.Runtime;
 
-var events = new InMemoryGameEventSink();
 var adapters = AdapterFactoryBuilder.Create();
 
 var dslFiles = GetDslFiles(args);
 if (dslFiles.Count > 0)
 {
     var compiler = new DslCompiler();
-    var games = new List<GameBuildResult>();
+    var games = new List<(GameBuildResult Game, InMemoryGameEventSink Log)>();
 
     foreach (var dslFile in dslFiles)
     {
         var compiled = compiler.CompileFile(dslFile);
-        var game = new GameBuilder(compiled.Definition.Id, adapters, events)
+        var log = new InMemoryGameEventSink();
+        var game = new GameBuilder(compiled.Definition.Id, adapters, log)
             .WithCompiledGame(compiled)
             .BuildAndStart();
-        games.Add(game);
+        games.Add((game, log));
 
         Console.WriteLine($"Loaded '{compiled.Definition.Id}' from {dslFile}");
         Console.WriteLine($"Scope: {game.Scope.Id}");
@@ -36,16 +36,48 @@ if (dslFiles.Count > 0)
         }
     }
 
-    Console.WriteLine($"Loaded games: {games.Count}; unique scopes: {games.Select(g => g.Scope.Id).Distinct().Count()}");
-    Console.WriteLine("Events:");
-    foreach (var gameEvent in events.Events)
+    Console.WriteLine($"Loaded games: {games.Count}; unique scopes: {games.Select(g => g.Game.Scope.Id).Distinct().Count()}");
+    foreach (var request in args.Where(arg => arg.StartsWith("--move=", StringComparison.Ordinal))
+                 .Select((arg, index) => (Id: arg["--move=".Length..], Key: $"move-{index + 1}")))
     {
-        Console.WriteLine($"- {gameEvent.Type}: {gameEvent.Message}");
+        foreach (var (game, _) in games)
+        {
+            var item = game.World.Find(request.Id);
+            if (item is null || !game.Definition.Capabilities.Any(c => c.Key == "Movement"))
+            {
+                Console.Error.WriteLine($"{game.Definition.Id}: expected object '{request.Id}' and Movement capability.");
+                Environment.ExitCode = 1;
+                return;
+            }
+
+            var accepted = game.Session.Enqueue("Movement",
+                new Dictionary<string, object?> { ["objectId"] = item.Id }, request.Key);
+            if (!accepted.Accepted)
+            {
+                throw new InvalidOperationException(accepted.Reason);
+            }
+
+            var tick = game.Session.Tick();
+            item.Properties.TryGetValue("Position", out var position);
+            item.Properties.TryGetValue("Fuel", out var fuel);
+            Console.WriteLine($"{game.Definition.Id} {request.Key} {item.Id}: " +
+                $"tick={game.World.Tick}, position={position}, fuel={fuel}, " +
+                $"result={tick.Error?.Message ?? (tick.CommandExecuted ? "ok" : "not executed")}");
+        }
+    }
+    foreach (var (game, log) in games)
+    {
+        Console.WriteLine($"Events: {game.Definition.Id} ({game.Scope.Id})");
+        foreach (var gameEvent in log.Events)
+        {
+            Console.WriteLine($"- {gameEvent.Type}: {gameEvent.Message}");
+        }
     }
 
     return;
 }
 
+var events = new InMemoryGameEventSink();
 var shipGame = new GameBuilder("starships", adapters, events)
     .WithTeam("red")
     .WithTeam("blue")

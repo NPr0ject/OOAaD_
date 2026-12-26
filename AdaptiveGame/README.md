@@ -155,7 +155,27 @@ dotnet run --project AdaptiveGame\src\GameEngine.Demo\GameEngine.Demo.csproj -- 
 Тот же бинарник принимает `games/tanks.game` и `games/chess.game`; DSL-компилятор
 не привязан к конкретной игре.
 
-Минимальный HTTP-хост:
+### Изоляция правил двух матчей
+
+Два файла задают один ключ `Movement`, одинаковые идентификаторы объектов
+и разные правила расхода топлива. Каждый аргумент `--move=red` ставит по
+одному действию в очередь каждого матча с общим для обоих матчей ID шага.
+Запуск из корня репозитория
+
+```powershell
+dotnet run --project AdaptiveGame/src/GameEngine.Demo -c Release -- run --file AdaptiveGame/games/movement-paid.game --file AdaptiveGame/games/movement-free.game --move=red --move=red
+```
+
+| Матч | После первого шага | После второго шага |
+|---|---|---|
+| paid | Позиция (1, 0), топливо 0 | Отказ ActionRejected, позиция (1, 0), тик 1 |
+| free | Позиция (1, 0), топливо 1 | Позиция (2, 0), топливо 1, тик 2 |
+
+У каждого матча свой журнал. Объект `blue` в обоих мирах остаётся в (5, 0).
+`MatchIsolationTests` проверяет оба порядка загрузки файлов и повторную
+отправку первого ID после второго шага. Повтор отклоняется в каждой очереди.
+
+### Минимальный HTTP-хост
 
 ```powershell
 dotnet run --project AdaptiveGame\src\GameEngine.Http\GameEngine.Http.csproj -- --file C:\stud\5 sem\OOAIP\AdaptiveGame\games\starships.game --urls http://127.0.0.1:5099
@@ -183,7 +203,7 @@ powershell -File AdaptiveGame\tools\verify.ps1
 * тестовые проекты `GameEngine.Tests`, `GameEngine.ArchTests` и
   `GameEngine.Analyzers.Tests`;
 * запуск demo без аргументов;
-* запуск demo по каждому файлу `games/*.game` — chess, starships, tanks;
+* запуск demo по каждому файлу `games/*.game`, включая оба варианта движения;
 * HTTP smoke: `/api/health`, `/api/state`, `POST /api/commands`, `POST /api/tick`,
   `GET /api/snapshot`, `POST /api/stop`.
 
