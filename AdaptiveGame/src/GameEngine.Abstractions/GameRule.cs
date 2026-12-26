@@ -47,18 +47,7 @@ public sealed class GameRuleContext
 
     public CommandEnvelope? Command { get; }
 
-    public IGameItem RequireItem(object? value)
-    {
-        return value switch
-        {
-            IGameItem item => item,
-            string id => Objects.Find(id)
-                ?? throw new KeyNotFoundException($"Game item '{id}' was not found."),
-            _ => throw new ArgumentException(
-                $"Expected IGameItem or item id, got '{value?.GetType().FullName ?? "null"}'.",
-                nameof(value))
-        };
-    }
+    public IGameItem RequireItem(object? value) => GameItemReference.Resolve(Objects, value);
 }
 
 /// <summary>Правило мира, применяемое после каждой команды.</summary>

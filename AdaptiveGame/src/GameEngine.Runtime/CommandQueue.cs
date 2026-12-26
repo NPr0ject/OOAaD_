@@ -152,11 +152,8 @@ public sealed class CommandQueue
 
         lock (_sync)
         {
-            _queue.Clear();
-            _knownKeys.Clear();
-            _knownKeyOrder.Clear();
+            ClearPendingAndKeys();
             _nextSequence = Math.Max(0, minimumSequence);
-
             RestoreKnownKeys(knownIdempotencyKeys);
 
             var pendingKeys = new HashSet<string>(StringComparer.Ordinal);
@@ -193,10 +190,7 @@ public sealed class CommandQueue
 
         lock (_sync)
         {
-            _queue.Clear();
-            _knownKeys.Clear();
-            _knownKeyOrder.Clear();
-
+            ClearPendingAndKeys();
             RestoreKnownKeys(knownIdempotencyKeys);
 
             foreach (var envelope in ordered)
@@ -221,6 +215,14 @@ public sealed class CommandQueue
         }
 
         return ordered;
+    }
+
+    // Caller holds the queue lock.
+    private void ClearPendingAndKeys()
+    {
+        _queue.Clear();
+        _knownKeys.Clear();
+        _knownKeyOrder.Clear();
     }
 
     private void RestoreKnownKeys(IEnumerable<string>? keys)
