@@ -239,13 +239,7 @@ public sealed class GameServer
 
         // Сначала игры уходят в Paused: воркер видит не-Running игры и
         // завершается на следующем проходе, поэтому Join не ждёт таймаута.
-        foreach (var game in _games.Values)
-        {
-            if (game.World.Status == GameStatus.Running)
-            {
-                game.Session.Pause();
-            }
-        }
+        ApplyToGames(GameStatus.Running, static session => session.Pause());
 
         foreach (var worker in _workers.Values)
         {
@@ -267,17 +261,22 @@ public sealed class GameServer
     {
         TransitionOrThrow(ServerOperation.Resume);
 
-        foreach (var game in _games.Values)
-        {
-            if (game.World.Status == GameStatus.Paused)
-            {
-                game.Session.Resume();
-            }
-        }
+        ApplyToGames(GameStatus.Paused, static session => session.Resume());
 
         foreach (var worker in _workers.Values)
         {
             worker.EnsureStarted();
+        }
+    }
+
+    private void ApplyToGames(GameStatus status, Action<GameSession> operation)
+    {
+        foreach (var game in _games.Values)
+        {
+            if (game.World.Status == status)
+            {
+                operation(game.Session);
+            }
         }
     }
 
