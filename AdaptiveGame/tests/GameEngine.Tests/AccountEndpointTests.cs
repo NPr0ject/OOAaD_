@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Json;
 using GameEngine.Http;
@@ -26,6 +27,8 @@ public sealed class AccountEndpointTests
                     { BaseAddress = new Uri(Assert.Single(app.Urls)) };
                 using var anonymous = await http.GetAsync("/api/accounts/me");
                 Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+                using var confirmation = await http.PostAsJsonAsync("/api/accounts/confirm-email", new { });
+                Assert.Equal(HttpStatusCode.NotFound, confirmation.StatusCode);
                 await ExpectPost(http, "register", email, "Short-42!", HttpStatusCode.BadRequest);
                 await ExpectPost(http, "register", email, password, HttpStatusCode.Created);
                 await ExpectPost(http, "register", email.ToUpperInvariant(), password, HttpStatusCode.BadRequest);
@@ -55,11 +58,59 @@ public sealed class AccountEndpointTests
         }
         finally
         {
-            using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath }.ToString());
-            SqliteConnection.ClearPool(connection);
-            File.Delete(databasePath);
-            directory.Delete();
+            RemoveDatabase(directory, databasePath);
         }
+    }
+
+    [Fact]
+    public async Task Confirmation_mail_unlocks_sign_in_only_for_its_account()
+    {
+        var directory = Directory.CreateTempSubdirectory("adaptive-confirmation-");
+        var databasePath = Path.Combine(directory.FullName, "accounts.db");
+        string[] args = ["--accounts", "--Accounts:DatabasePath", databasePath, "--urls", "http://127.0.0.1:0"];
+        const string firstEmail = "first@example.test";
+        const string secondEmail = "second@example.test";
+        const string password = "Strong-Test-42!";
+        var mail = new CapturedMail();
+        try
+        {
+            await using var app = await AccountHttp.BuildAsync(args, mail);
+            await app.StartAsync();
+            var cookies = new CookieContainer();
+            using var http = new HttpClient(new HttpClientHandler { CookieContainer = cookies, AllowAutoRedirect = false })
+                { BaseAddress = new Uri(Assert.Single(app.Urls)) };
+
+            await ExpectPost(http, "register", firstEmail, password, HttpStatusCode.Created);
+            await ExpectPost(http, "register", firstEmail, password, HttpStatusCode.BadRequest);
+            var first = Assert.Single(mail.Messages);
+            Assert.Equal(firstEmail, first.Email);
+            await ExpectPost(http, "login", firstEmail, password, HttpStatusCode.Unauthorized);
+            Assert.Empty(cookies.GetCookies(http.BaseAddress));
+
+            await ExpectPost(http, "register", secondEmail, password, HttpStatusCode.Created);
+            var second = Assert.Single(mail.Messages, message => message.Email == secondEmail);
+            await ExpectConfirmation(http, second.AccountId, first.Token, HttpStatusCode.BadRequest);
+            await ExpectPost(http, "login", secondEmail, password, HttpStatusCode.Unauthorized);
+            await ExpectConfirmation(http, first.AccountId, first.Token, HttpStatusCode.NoContent);
+            await ExpectConfirmation(http, first.AccountId, first.Token, HttpStatusCode.BadRequest);
+            Assert.Empty(cookies.GetCookies(http.BaseAddress));
+
+            await ExpectPost(http, "login", firstEmail, password, HttpStatusCode.NoContent);
+            Assert.Equal(new AccountView(first.AccountId, firstEmail), await http.GetFromJsonAsync<AccountView>("/api/accounts/me"));
+            await app.StopAsync();
+        }
+        finally
+        {
+            RemoveDatabase(directory, databasePath);
+        }
+    }
+
+    private static void RemoveDatabase(DirectoryInfo directory, string databasePath)
+    {
+        using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath }.ToString());
+        SqliteConnection.ClearPool(connection);
+        File.Delete(databasePath);
+        directory.Delete();
     }
 
     private static async Task ExpectPost(HttpClient http, string route, string email, string password, HttpStatusCode status)
@@ -68,5 +119,22 @@ public sealed class AccountEndpointTests
         Assert.Equal(status, response.StatusCode);
     }
 
+    private static async Task ExpectConfirmation(HttpClient http, string accountId, string token, HttpStatusCode status)
+    {
+        using var response = await http.PostAsJsonAsync("/api/accounts/confirm-email", new { accountId, token });
+        Assert.Equal(status, response.StatusCode);
+    }
+
     private sealed record AccountView(string Id, string Email);
+
+    private sealed class CapturedMail : IAccountConfirmationMail
+    {
+        public ConcurrentQueue<AccountConfirmationMessage> Messages { get; } = new();
+
+        public Task DeliverAsync(AccountConfirmationMessage message, CancellationToken cancellationToken)
+        {
+            Messages.Enqueue(message);
+            return Task.CompletedTask;
+        }
+    }
 }
