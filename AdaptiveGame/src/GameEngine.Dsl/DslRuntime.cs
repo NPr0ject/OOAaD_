@@ -254,10 +254,8 @@ internal sealed class DslCommand : ICommand
         IReadOnlyList<DslExpression> argumentExpressions,
         DslExecutionContext execution)
     {
-        if (!execution.Commands.TryGetValue(name, out var definition))
-        {
-            throw new CommandRejectedException($"DSL command '{name}' is not defined.");
-        }
+        var definition = RequireRuntimeDeclaration(execution.Commands, name,
+            () => $"DSL command '{name}' is not defined.");
 
         var arguments = argumentExpressions
             .Select(expression => Evaluate(expression, execution))
@@ -281,11 +279,8 @@ internal sealed class DslCommand : ICommand
                 $"Cannot spawn object '{spawn.Id}': an object with that id already exists.");
         }
 
-        if (!execution.ObjectTypes.TryGetValue(spawn.TypeName, out var type))
-        {
-            throw new CommandRejectedException(
-                $"Cannot spawn object '{spawn.Id}': unknown type '{spawn.TypeName}'.");
-        }
+        var type = RequireRuntimeDeclaration(execution.ObjectTypes, spawn.TypeName,
+            () => $"Cannot spawn object '{spawn.Id}': unknown type '{spawn.TypeName}'.");
 
         var properties = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
         foreach (var property in type.Properties)
@@ -303,6 +298,17 @@ internal sealed class DslCommand : ICommand
                 ["objectId"] = item.Id,
                 ["type"] = item.Type
             }));
+    }
+
+    private static T RequireRuntimeDeclaration<T>(
+        IReadOnlyDictionary<string, T> declarations, string name, Func<string> error)
+    {
+        if (!declarations.TryGetValue(name, out var declaration))
+        {
+            throw new CommandRejectedException(error());
+        }
+
+        return declaration;
     }
 
     private static void ExecuteDestroy(

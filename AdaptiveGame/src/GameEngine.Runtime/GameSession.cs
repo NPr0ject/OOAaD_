@@ -286,7 +286,7 @@ public sealed class GameSession
                                 World,
                                 command,
                                 _queue,
-                                new GameRuleContext(World, Scope, Adapters, StepEvents ?? Events, envelope),
+                                CreateRuleContext(envelope, StepEvents ?? Events),
                                 _ruleEngine.Rules).Execute();
                         }
                         catch (GameRuleException exception)
@@ -346,12 +346,7 @@ public sealed class GameSession
         {
             try
             {
-                _ruleEngine.Apply(new GameRuleContext(
-                    World,
-                    Scope,
-                    Adapters,
-                    Events,
-                    envelope));
+                _ruleEngine.Apply(CreateRuleContext(envelope, Events));
             }
             catch (GameRuleException exception)
             {
@@ -462,6 +457,9 @@ public sealed class GameSession
                 $"expected {expected}.");
         }
     }
+
+    private GameRuleContext CreateRuleContext(CommandEnvelope envelope, IGameEventSink events) =>
+        new(World, Scope, Adapters, events, envelope);
 
     /// <summary>
     /// Единая обработка ошибки правила: метрики фиксируют неудачу, публикуется
