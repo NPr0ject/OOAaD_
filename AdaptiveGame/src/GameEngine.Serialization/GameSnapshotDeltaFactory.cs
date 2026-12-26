@@ -9,11 +9,8 @@ public static class GameSnapshotDeltaFactory
         ArgumentNullException.ThrowIfNull(from);
         ArgumentNullException.ThrowIfNull(to);
 
-        if (!string.Equals(from.GameId, to.GameId, StringComparison.Ordinal))
-        {
-            throw new InvalidOperationException(
-                $"Cannot create delta between games '{from.GameId}' and '{to.GameId}'.");
-        }
+        GameIdentity.RequireMatch(from.GameId, to.GameId,
+            () => $"Cannot create delta between games '{from.GameId}' and '{to.GameId}'.");
 
         if (to.Sequence < from.Sequence)
         {
@@ -67,10 +64,8 @@ public static class GameSnapshotDeltaFactory
         ArgumentNullException.ThrowIfNull(delta);
         ArgumentNullException.ThrowIfNull(baseSnapshot);
 
-        if (!string.Equals(delta.GameId, baseSnapshot.GameId, StringComparison.Ordinal))
-        {
-            throw new InvalidOperationException("Delta and snapshot belong to different games.");
-        }
+        GameIdentity.RequireMatch(delta.GameId, baseSnapshot.GameId,
+            () => "Delta and snapshot belong to different games.");
 
         if (!string.Equals(delta.BaseDefinitionHash, baseSnapshot.GameDefinitionHash, StringComparison.Ordinal))
         {

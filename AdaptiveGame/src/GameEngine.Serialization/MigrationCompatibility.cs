@@ -32,11 +32,8 @@ public static class MigrationCompatibility
                 "A compatible additive change can be enabled explicitly via MigrationOptions.AllowAdditive.");
         }
 
-        if (!string.Equals(snapshot.GameId, target.Id, StringComparison.Ordinal))
-        {
-            throw new InvalidOperationException(
-                $"Snapshot game '{snapshot.GameId}' does not match target game '{target.Id}'.");
-        }
+        GameIdentity.RequireMatch(snapshot.GameId, target.Id,
+            () => $"Snapshot game '{snapshot.GameId}' does not match target game '{target.Id}'.");
 
         var targetTypes = target.ObjectTypes.ToDictionary(
             type => type.Name,
