@@ -42,12 +42,7 @@ internal static class AnalyzerGate
     internal static string GetEnclosingNamespace(ISymbol? containingSymbol, SyntaxNode node)
     {
         // Для using-директив внутри namespace ContainingSymbol — сам символ namespace.
-        if (containingSymbol is INamespaceSymbol namespaceSymbol && !namespaceSymbol.IsGlobalNamespace)
-        {
-            return namespaceSymbol.ToDisplayString();
-        }
-
-        var ns = containingSymbol?.ContainingNamespace;
+        var ns = containingSymbol as INamespaceSymbol ?? containingSymbol?.ContainingNamespace;
         if (ns is not null && !ns.IsGlobalNamespace)
         {
             return ns.ToDisplayString();
@@ -76,11 +71,6 @@ internal static class AnalyzerGate
     /// <summary>Namespace начинается с одного из префиксов (по границе сегмента).</summary>
     internal static bool StartsWithAny(string ns, string[] prefixes)
     {
-        if (ns.Length == 0)
-        {
-            return false;
-        }
-
         return prefixes.Any(prefix =>
             string.Equals(ns, prefix, StringComparison.Ordinal) ||
             ns.StartsWith(prefix + ".", StringComparison.Ordinal));
@@ -89,11 +79,6 @@ internal static class AnalyzerGate
     /// <summary>Тестовый код исключён из всех правил.</summary>
     internal static bool IsTestNamespace(string ns)
     {
-        if (ns.Length == 0)
-        {
-            return false;
-        }
-
         return ns.Split('.').Any(segment =>
             segment.EndsWith("Tests", StringComparison.Ordinal) ||
             segment.EndsWith("Test", StringComparison.Ordinal));
@@ -120,12 +105,8 @@ internal static class AnalyzerGate
     internal static string StripGlobalAlias(string? name)
     {
         const string globalPrefix = "global::";
-        if (string.IsNullOrEmpty(name))
-        {
-            return string.Empty;
-        }
-
-        return name!.StartsWith(globalPrefix, StringComparison.Ordinal)
+        name ??= string.Empty;
+        return name.StartsWith(globalPrefix, StringComparison.Ordinal)
             ? name.Substring(globalPrefix.Length)
             : name;
     }
