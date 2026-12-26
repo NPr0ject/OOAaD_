@@ -37,11 +37,7 @@ public sealed class StartMovementCommand : ICommand
     public void Execute()
     {
         var moving = _adapters.Create<IVelocityControlledObject>(_item);
-        if (moving.IsMoving)
-        {
-            throw new CommandRejectedException(
-                $"Object '{_item.Id}' is already moving; stop it before starting again.");
-        }
+        MovementPrecondition.Require(moving, expected: false, () => $"Object '{_item.Id}' is already moving; stop it before starting again.");
 
         moving.Velocity = _velocity;
         moving.IsMoving = true;
@@ -79,11 +75,7 @@ public sealed class ChangeVelocityCommand : ICommand
     public void Execute()
     {
         var moving = _adapters.Create<IVelocityControlledObject>(_item);
-        if (!moving.IsMoving)
-        {
-            throw new CommandRejectedException(
-                $"Object '{_item.Id}' is not moving; start movement before changing velocity.");
-        }
+        MovementPrecondition.Require(moving, expected: true, () => $"Object '{_item.Id}' is not moving; start movement before changing velocity.");
 
         moving.Velocity = _velocity;
         _events.Publish(new GameEvent(
@@ -125,5 +117,16 @@ public sealed class EndMovementCommand : ICommand
             "MovementEnded",
             $"Object '{_item.Id}' stopped moving.",
             new Dictionary<string, object?> { ["objectId"] = _item.Id }));
+    }
+}
+
+internal static class MovementPrecondition
+{
+    internal static void Require(IVelocityControlledObject moving, bool expected, Func<string> error)
+    {
+        if (moving.IsMoving != expected)
+        {
+            throw new CommandRejectedException(error());
+        }
     }
 }
