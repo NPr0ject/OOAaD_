@@ -205,12 +205,8 @@ public sealed class DslCompiler
             type => type.Name,
             StringComparer.Ordinal);
 
-        var capabilities = game.Capabilities
-            .Select(capability => new CapabilityDefinition(
-                capability.Key,
-                ParameterNames: capability.PolicyTarget is null
-                    ? commands[capability.CommandName].Parameters.Select(parameter => parameter.Name).ToArray()
-                    : new[] { "objectId" }))
+        var bindings = game.Capabilities.Select(DescribeCapability).ToArray();
+        var capabilities = bindings.Select(binding => binding.Definition)
             .GroupBy(c => c.Key, StringComparer.Ordinal)
             .Select(group =>
             {
@@ -242,49 +238,67 @@ public sealed class DslCompiler
                 _ => (IReadOnlyDictionary<string, CapabilityCommandFactory>)new Dictionary<string, CapabilityCommandFactory>(StringComparer.Ordinal),
                 StringComparer.Ordinal);
 
-        foreach (var capability in game.Capabilities)
+        foreach (var binding in bindings)
         {
-            if (capability.PolicyTarget is { } target)
-            {
-                var bind = RequireDeclaration(_policies, capability.CommandName, capability.Line,
-                    () => $"Unknown policy '{capability.CommandName}' for '{target}'.");
-
-                try
-                {
-                    var binding = new ObjectPolicy(bind(objectTypesByName[target]));
-                    ((Dictionary<string, CapabilityCommandFactory>)objectCapabilities[target])[capability.Key] = binding.Create;
-                }
-                catch (ArgumentException error)
-                {
-                    throw new DslValidationException(
-                        $"Policy '{capability.CommandName}' on '{target}': {error.Message}", capability.Line);
-                }
-
-                continue;
-            }
-
-            var command = commands[capability.CommandName];
-            var targetTypeName = command.Parameters[0].TypeName;
-            var targetTypes = ResolveTargetTypes(targetTypeName, game.Objects);
-
-            CapabilityCommandFactory factory = new DslCapabilityFactory(
-                command,
-                commands,
-                objectTypesByName).Create;
-
-            foreach (var targetType in targetTypes)
-            {
-                ((Dictionary<string, CapabilityCommandFactory>)objectCapabilities[targetType])[capability.Key] = factory;
-            }
+            binding.Register(objectCapabilities);
         }
 
         return new CompiledGame(definition, commands, objectCapabilities, behaviorFingerprint);
+
+        CapabilityBinding DescribeCapability(DslCapability capability)
+        {
+            if (capability.PolicyTarget is { } target)
+            {
+                return new CapabilityBinding(
+                    new CapabilityDefinition(capability.Key, ParameterNames: ObjectPolicy.TargetParameters),
+                    registrations =>
+                    {
+                        var bind = RequireDeclaration(_policies, capability.CommandName, capability.Line,
+                            () => $"Unknown policy '{capability.CommandName}' for '{target}'.");
+                        try
+                        {
+                            var policy = new ObjectPolicy(bind(objectTypesByName[target]));
+                            RegisterFactory(registrations, target, capability.Key, policy.Create);
+                        }
+                        catch (ArgumentException error)
+                        {
+                            throw new DslValidationException(
+                                $"Policy '{capability.CommandName}' on '{target}': {error.Message}", capability.Line);
+                        }
+                    });
+            }
+
+            var command = commands[capability.CommandName];
+            return new CapabilityBinding(
+                new CapabilityDefinition(capability.Key,
+                    ParameterNames: command.Parameters.Select(parameter => parameter.Name).ToArray()),
+                registrations =>
+                {
+                    var targets = ResolveTargetTypes(command.Parameters[0].TypeName, game.Objects);
+                    CapabilityCommandFactory factory = new DslCapabilityFactory(command, commands, objectTypesByName).Create;
+                    foreach (var type in targets)
+                    {
+                        RegisterFactory(registrations, type, capability.Key, factory);
+                    }
+                });
+        }
     }
+
+    private sealed record CapabilityBinding(
+        CapabilityDefinition Definition,
+        Action<Dictionary<string, IReadOnlyDictionary<string, CapabilityCommandFactory>>> Register);
+
+    private static void RegisterFactory(
+        Dictionary<string, IReadOnlyDictionary<string, CapabilityCommandFactory>> registrations,
+        string target, string key, CapabilityCommandFactory factory) =>
+        ((Dictionary<string, CapabilityCommandFactory>)registrations[target])[key] = factory;
 
     // Builder reads parameter names from the delegate target, just as for DslCapabilityFactory.
     private sealed class ObjectPolicy(CapabilityCommandFactory factory) : ICapabilityParameterDeclaration
     {
-        public IReadOnlyList<string> ParameterNames { get; } = new[] { "objectId" };
+        // Keep declaration metadata and runtime metadata in sync.
+        internal static IReadOnlyList<string> TargetParameters { get; } = Array.AsReadOnly(new[] { "objectId" });
+        public IReadOnlyList<string> ParameterNames => TargetParameters;
 
         public ICommand Create(GameCommandContext context, IGameItem item, object[] arguments) =>
             factory(context, item, arguments);
