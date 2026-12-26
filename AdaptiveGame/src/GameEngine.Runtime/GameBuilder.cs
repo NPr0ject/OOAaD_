@@ -27,6 +27,7 @@ public sealed class GameBuilder
     private readonly List<IGameRule> _rules = new();
     private string? _behaviorFingerprint;
     private bool _transactionalRules;
+    private bool _deferEvents;
     private IExceptionHandler? _exceptionHandler;
 
     public GameBuilder(
@@ -155,6 +156,13 @@ public sealed class GameBuilder
         return this;
     }
 
+    /// <summary>Откат мира и очереди с публикацией событий только после успешного шага.</summary>
+    public GameBuilder WithAtomicSteps()
+    {
+        _deferEvents = true;
+        return WithTransactionalRules();
+    }
+
     /// <summary>
     /// Подключает обработчик исключений (конспект: ExceptionHandler): при сбое
     /// команды стратегия решает — повторить, записать в журнал или пробросить.
@@ -208,13 +216,14 @@ public sealed class GameBuilder
             _initialObjects.ToArray(),
             string.IsNullOrWhiteSpace(behaviorFingerprint) ? null : behaviorFingerprint);
 
+        var stepEvents = _deferEvents ? new StepEventSink(_events) : null;
         var context = new GameCommandContext(
             world,
             world,
             world,
             scope,
             _adapters,
-            _events);
+            stepEvents ?? _events);
         var initialization = new List<ICommand>();
 
         foreach (var key in capabilityKeys)
@@ -253,9 +262,15 @@ public sealed class GameBuilder
             _metricsRegistry,
             _rules,
             _transactionalRules,
-            _exceptionHandler);
+            _exceptionHandler)
+        {
+            StepEvents = stepEvents
+        };
 
-        return new GameBuildResult(definition, world, scope, session, initializationCommand);
+        return new GameBuildResult(definition, world, scope, session, initializationCommand)
+        {
+            ArgumentValidator = (type, key) => FindFactory(type, key)?.Target as ICapabilityArgumentValidator
+        };
     }
 
     public GameBuildResult BuildAndStart()
@@ -272,20 +287,14 @@ public sealed class GameBuilder
     {
         var item = context.RequireItem(arguments.FirstOrDefault());
 
-        if (_globalCapabilities.TryGetValue(key, out var globalFactory))
-        {
-            return globalFactory(context, item, arguments);
-        }
-
-        if (_objectTypes.TryGetValue(item.Type, out var objectType) &&
-            objectType.Capabilities.TryGetValue(key, out var typeFactory))
-        {
-            return typeFactory(context, item, arguments);
-        }
-
-        throw new CommandRejectedException(
+        var factory = FindFactory(item.Type, key) ?? throw new CommandRejectedException(
             $"Capability '{key}' is not defined for object type '{item.Type}'.");
+        return factory(context, item, arguments);
     }
+
+    private CapabilityCommandFactory? FindFactory(string type, string key) =>
+        _globalCapabilities.GetValueOrDefault(key) ??
+        _objectTypes.GetValueOrDefault(type)?.Capabilities.GetValueOrDefault(key);
 
     /// <summary>
     /// Имена и порядок параметров capability, объявленные её фабрикой. Это

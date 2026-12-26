@@ -77,6 +77,8 @@ public sealed class GameServer
     private Func<GameServer, GameBuildResult, string, GameBuildResult>? _restartFactory;
     private ServerState _state = ServerState.Starting;
     private readonly object _stateSync = new();
+    internal IReadOnlyDictionary<string, MatchInbox> Inboxes { get; init; } =
+        new Dictionary<string, MatchInbox>();
 
     public GameServer(IGameRouter router)
     {
@@ -177,7 +179,11 @@ public sealed class GameServer
 
         foreach (var game in _games.Values)
         {
-            if (game.World.Status == GameStatus.Running)
+            if (Inboxes.TryGetValue(game.Definition.Id, out var inbox))
+            {
+                inbox.Close();
+            }
+            else if (game.World.Status == GameStatus.Running)
             {
                 game.Session.RequestSoftStop();
             }
@@ -313,6 +319,22 @@ public sealed class GameServer
     {
         using (GameEngine.IoC.GameScopes.Enter(game.Scope))
         {
+            if (Inboxes.TryGetValue(game.Definition.Id, out var inbox))
+            {
+                lock (inbox.Gate)
+                {
+                    // Список игр воркер получил до блокировки. За это время
+                    // Restart мог уже заменить сессию под тем же ID.
+                    if (!ReferenceEquals(game, inbox.Game))
+                    {
+                        return new TickResult(CommandExecuted: false);
+                    }
+                    var result = game.Session.Tick();
+                    inbox.Record(result);
+                    return result;
+                }
+            }
+
             return game.Session.Tick();
         }
     }

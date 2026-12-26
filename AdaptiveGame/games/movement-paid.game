@@ -1,0 +1,33 @@
+game "paid"
+team Red
+team Blue
+
+interface Mobile {
+    property Position: Vector2
+    property Velocity: Vector2
+    property Fuel: Number
+}
+
+object RedUnit implements Mobile {
+    team: Red
+    property Position: Vector2 = (0, 0)
+    property Velocity: Vector2 = (1, 0)
+    property Fuel: Number = 1
+}
+
+object BlueUnit implements Mobile {
+    team: Blue
+    property Position: Vector2 = (5, 0)
+    property Velocity: Vector2 = (1, 0)
+    property Fuel: Number = 1
+}
+
+command Move(unit: Mobile) {
+    check unit.Fuel > 0
+    unit.Fuel = unit.Fuel - 1
+    unit.Position = unit.Position + unit.Velocity
+}
+
+initial "red": RedUnit
+initial "blue": BlueUnit
+capability "Movement" = Move

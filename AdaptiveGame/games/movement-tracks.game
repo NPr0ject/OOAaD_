@@ -1,0 +1,12 @@
+game "tracks"
+team Red
+
+object Unit {
+    team: Red
+    property Position: Vector2 = (0, 0)
+    property Direction: Vector2 = (2, 0)
+    property TrackSpeed: Number = 3
+}
+
+initial "red": Unit
+capability "Movement" = "tracks.v1" on Unit
