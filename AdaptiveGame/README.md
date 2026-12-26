@@ -189,6 +189,21 @@ dotnet run --project AdaptiveGame/src/GameEngine.Demo -c Release -- run --file A
 Каждый журнал содержит одно событие ObjectMoved. Оба случая используют
 MoveForwardCommand с разными [контрактами адаптера](docs/dsl.md#действие-из-библиотеки-политик).
 
+### Расширение движка добавлением кода
+
+В [movement-maneuver.game](games/movement-maneuver.game) действие Movement
+состоит из двух шагов вперёд, поворота на 90° и ещё одного шага.
+Сравните со старым профилем на одном исполняемом файле.
+
+```powershell
+dotnet run --project AdaptiveGame/src/GameEngine.Demo -c Release -- run --file AdaptiveGame/games/movement-free.game --file AdaptiveGame/games/movement-maneuver.game --move=red
+```
+
+За один тик первый объект попадает в (1, 0), второй в (2, 1).
+Отдельное действие ReverseMotion подключается только во втором файле через
+политику reverse.v1. Тест ManeuverTests проверяет, что после разворота
+скорость равна (0, −1), а координаты остаются (2, 1).
+
 ### Минимальный HTTP-хост
 
 ```powershell
