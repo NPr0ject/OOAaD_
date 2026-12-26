@@ -193,17 +193,11 @@ public static class StateSnapshotCopier
             "Comparer",
             BindingFlags.Public | BindingFlags.Instance);
 
-        if (comparerProperty is not null)
+        if (comparerProperty is not null &&
+            comparerProperty.GetValue(source) is { } comparer &&
+            type.GetConstructor(new[] { comparerProperty.PropertyType }) is { } constructor)
         {
-            var comparer = comparerProperty.GetValue(source);
-            var constructor = comparer is null
-                ? null
-                : type.GetConstructor(new[] { comparerProperty.PropertyType });
-
-            if (constructor is not null)
-            {
-                return constructor.Invoke(new[] { comparer });
-            }
+            return constructor.Invoke(new[] { comparer });
         }
 
         return type.GetConstructor(Type.EmptyTypes)?.Invoke(null);
