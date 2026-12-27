@@ -14,7 +14,8 @@ public sealed record GameHttpObject(
     string Id,
     string Type,
     bool Destroyed,
-    IReadOnlyDictionary<string, object?> Properties);
+    IReadOnlyDictionary<string, object?> Properties,
+    IReadOnlyList<string> Commands);
 
 public sealed record GameHttpState(
     string GameId,
@@ -25,7 +26,11 @@ public sealed record GameHttpState(
     string? WinnerTeam,
     IReadOnlyList<GameHttpObject> Objects,
     int QueueCount = 0,
-    bool AutoTick = false);
+    bool AutoTick = false)
+{
+    /// <summary>Имя статуса для клиента: числа-энумеры в JS не сравнишь со строкой.</summary>
+    public string StatusName => Status.ToString();
+}
 
 public sealed record CommandRequest(
     string Key,
@@ -54,6 +59,10 @@ public sealed class GameHttpRuntime
     private readonly string _source;
     private readonly InMemoryGameEventSink _events;
 
+    /// <summary>Capability-ключи по типам объектов: для кнопок команд в арене.</summary>
+    private IReadOnlyDictionary<string, IReadOnlyList<string>> _commandsByType =
+        new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+
     public GameHttpRuntime(string gameId, string source)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(gameId);
@@ -68,9 +77,16 @@ public sealed class GameHttpRuntime
     private GameBuildResult BuildMatch(string gameId)
     {
         var compiled = new DslCompiler(ArenaPolicies.Bindings).Compile(_source);
+        _commandsByType = compiled.ObjectCapabilities.ToDictionary(
+            pair => pair.Key,
+            pair => (IReadOnlyList<string>)pair.Value.Keys.ToArray(),
+            StringComparer.Ordinal);
         var adapters = AdapterFactoryBuilder.Create(typeof(MovementPolicies).Assembly);
         return new GameBuilder(gameId, adapters, _events)
             .WithCompiledGame(compiled)
+            // Кинематика арены — из policy-библиотеки: инерция и попадания снарядов.
+            .WithRule(InertiaRule.Instance)
+            .WithRule(ProjectileImpactRule.Instance)
             .Build();
     }
 
@@ -186,11 +202,15 @@ public sealed class GameHttpRuntime
                     item.Id,
                     item.Type,
                     world.IsDestroyed(item.Id),
-                    item.Properties))
+                    item.Properties,
+                    _commandsByType.GetValueOrDefault(item.Type) ?? NoCommands))
                 .ToArray(),
             _host.Session.Queue.Count,
             _host.Session.IsAutoTickEnabled);
     }
+
+    /// <summary>Пустой список команд: тип объекта без capability.</summary>
+    private static readonly IReadOnlyList<string> NoCommands = Array.Empty<string>();
 
     public static IReadOnlyDictionary<string, object?> FromArguments(
         IReadOnlyDictionary<string, JsonElement>? arguments) =>

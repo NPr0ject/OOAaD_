@@ -42,11 +42,32 @@ public static class ArenaPolicies
                 }
                 return new GameItem(id, "Projectile", new Dictionary<string, object?>
                 {
-                    ["Position"] = item.Properties["Position"], ["Source"] = item.Id
+                    ["Position"] = item.Properties["Position"],
+                    ["Velocity"] = MuzzleVelocity(item),
+                    ["Fuel"] = ProjectileFuse,
+                    ["Source"] = item.Id
                 });
             }
             return new ReloadingShootCommand(context.Adapters, item, world, CreateProjectile,
                 context.Events, reload, cost);
         };
     }
+
+    /// <summary>Снаряд покидает носитель быстрее носителя: удвоенная скорость.</summary>
+    private static object MuzzleVelocity(IGameItem shooter)
+    {
+        var velocity = shooter.Properties.GetValueOrDefault("Velocity") as Vector2? ?? Vector2.Zero;
+        return MuzzleBoost[velocity != Vector2.Zero](velocity);
+    }
+
+    /// <summary>Фитиль снаряда: столько тиков снаряд живёт, потом сгорает.</summary>
+    private const double ProjectileFuse = 8;
+
+    /// <summary>Скорость снаряда: у носителя со скоростью — удвоенная, иначе нулевая.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<Vector2, object>> MuzzleBoost =
+        new Dictionary<bool, Func<Vector2, object>>
+        {
+            [true] = velocity => velocity * 2,
+            [false] = _ => Vector2.Zero,
+        };
 }

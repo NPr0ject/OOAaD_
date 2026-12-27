@@ -6,14 +6,17 @@ object Unit {
     team: Red
     property Position: Vector2 = (0, 0)
     property Velocity: Vector2 = (1, 0)
+    property Fuel: Number = 30
     property Ammo: Number = 2
     property ReloadTicks: Number = 2
+    property HP: Number = 3
 }
 
 object Opponent {
     team: Blue
     property Position: Vector2 = (10, 0)
     property ReloadTicks: Number = 2
+    property HP: Number = 2
 }
 
 initial "red": Unit
