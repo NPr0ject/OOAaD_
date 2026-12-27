@@ -20,6 +20,7 @@ public sealed class GameSession
     private readonly IExceptionHandler? _exceptionHandler;
     private bool _initialized;
     private bool _softStopRequested;
+    private Timer? _autoTickTimer;
 
     // Стратегия реакции на решение обработчика исключений: вместо цепочки if
     // по значениям ExceptionHandlingAction — словарь action → обработчик.
@@ -282,7 +283,13 @@ public sealed class GameSession
     /// Состояние мира и очередь при этом сохраняются: снимок по-прежнему можно
     /// снять и восстановить.
     /// </summary>
-    public void Stop() => StopPaths[((IGameState)World).IsFinished](this);
+    public void Stop()
+    {
+        // Остановленная сессия не тикает: периодический источник останавливается
+        // вместе с игрой.
+        DisableAutoTick();
+        StopPaths[((IGameState)World).IsFinished](this);
+    }
 
     /// <summary>
     /// Мягкий stop: новые команды принимаются до опустошения очереди. Когда
@@ -302,6 +309,67 @@ public sealed class GameSession
             "SoftStopRequested",
             $"Game '{Definition.Id}' will stop after the queue is drained.",
             new Dictionary<string, object?> { ["gameId"] = Definition.Id }));
+    }
+
+    /// <summary>
+    /// Авто-тик включён: периодический источник сам ставит команду тика в
+    /// игровую очередь, воркер исполняет её как обычную команду.
+    /// </summary>
+    public bool IsAutoTickEnabled { get; private set; }
+
+    /// <summary>
+    /// Включает авто-тик (конспект: команда тика сама ставит себя в очередь):
+    /// таймер с периодом <paramref name="interval"/> ставит в обычную игровую
+    /// очередь маркер-команду <c>Engine.AutoTick</c> с фиксированным ключом
+    /// идемпотентности. Воркер исполняет её как обычную команду — правила
+    /// выполняются, tick увеличивается; пока команда ждёт в очереди, следующий
+    /// тик отклоняется очередью как дубликат, поэтому нагромождение тиков
+    /// невозможно.
+    /// <para>
+    /// Авто-тик имеет смысл только для запущенной сессии: постановка команды
+    /// проходит только в статусе <see cref="GameStatus.Running"/>, на паузе и
+    /// после остановки попытки постановки отклоняются (результат постановки
+    /// игнорируется). Остановленный через <see cref="Stop"/> таймер
+    /// останавливается вместе с сессией.
+    /// </para>
+    /// </summary>
+    public void EnableAutoTick(TimeSpan interval)
+    {
+        Require.That(
+            interval > TimeSpan.Zero,
+            () => new ArgumentOutOfRangeException(
+                nameof(interval), "Auto tick interval must be positive."));
+        Require.That(
+            _initialized,
+            () => new InvalidOperationException(
+                $"Cannot enable auto tick for game '{Definition.Id}' before it is started; " +
+                "call Start first."));
+        Require.That(
+            !IsAutoTickEnabled,
+            () => new InvalidOperationException(
+                $"Auto tick is already enabled for game '{Definition.Id}'."));
+
+        // Маркер-команда живёт в scope сессии, как и прикладные capability:
+        // Tick резолвит команду из scope по ключу envelope-а.
+        Scope.Register(AutoTickCommandKey, _ => new AutoTickCommand());
+        IsAutoTickEnabled = true;
+        _autoTickTimer = new Timer(
+            _ => AutoTickEnqueues[IsAutoTickEnabled](this),
+            state: null,
+            dueTime: interval,
+            period: interval);
+    }
+
+    /// <summary>
+    /// Останавливает периодический источник авто-тика. Повторный вызов, как и
+    /// вызов для сессии без авто-тика, безопасен: останавливать нечего.
+    /// </summary>
+    public void DisableAutoTick()
+    {
+        // Флаг сбрасывается до dispose: callback, уже начавший выполняться в
+        // другом потоке, увидит false и не поставит команду.
+        IsAutoTickEnabled = false;
+        AutoTickDisposals[_autoTickTimer is not null](this);
     }
 
     public EnqueueResult Enqueue(
@@ -361,6 +429,12 @@ public sealed class GameSession
 
         Metrics.SetQueueCount(_queue.Count);
 
+        // Ключ идемпотентности авто-тика освобождается при извлечении: окно
+        // дедупликации защищает от накопления ожидающих тиков, но исполненный
+        // тик освобождает место следующему периодическому. Прикладные команды
+        // работают в окне как прежде.
+        AutoTickKeyReleases[envelope.CommandKey == AutoTickCommandKey](this);
+
         // Обработчик исключений (конспект: ExceptionHandler): стратегия решает,
         // повторять команду, записать в журнал или пробросить наверх.
         var attempt = 1;
@@ -375,8 +449,12 @@ public sealed class GameSession
                     // Аргументы связываются по объявленным именам параметров команды,
                     // а не по порядку ключей словаря: порядок ключей JSON не значим.
                     // Если capability не объявила имена, поведение прежнее.
+                    // Кроме прикладных capability распознаются внутренние
+                    // capability движка (маркер авто-тика), не публикуемые в
+                    // описании игры.
                     var capability = Definition.Capabilities.FirstOrDefault(candidate =>
                         string.Equals(candidate.Key, envelope.CommandKey, StringComparison.Ordinal))
+                        ?? InternalCapabilities.GetValueOrDefault(envelope.CommandKey)
                         ?? throw new CommandRejectedException($"Unknown capability '{envelope.CommandKey}'.");
 
                     ICommand ResolveCommand() =>
@@ -566,5 +644,73 @@ public sealed class GameSession
                 ["sequence"] = envelope.Sequence
             }));
         return new TickResult(CommandExecuted: true, envelope, exception);
+    }
+
+    /// <summary>Ключ маркер-команды авто-тика в scope сессии. Публичный:
+    /// сериализация снимков отфильтровывает маркер из очереди (см.
+    /// <see cref="GameEngine.Serialization.GameSnapshotFactory"/>).</summary>
+    public const string AutoTickCommandKey = "Engine.AutoTick";
+
+    /// <summary>
+    /// Фиксированный ключ идемпотентности авто-тика: пока тик ждёт в очереди,
+    /// очередь отклоняет следующий как дубликат — нагромождение невозможно.
+    /// Публичный: сериализация снимков отфильтровывает ключ вместе с маркером.
+    /// </summary>
+    public const string AutoTickIdempotencyKey = "engine.auto-tick";
+
+    /// <summary>
+    /// Ставит маркер-команду тика в игровую очередь. Вызывается таймером,
+    /// результат постановки игнорируется: Rejected означает, что сессия
+    /// остановлена или на паузе, либо предыдущий тик ещё ждёт в очереди.
+    /// </summary>
+    private static readonly IReadOnlyDictionary<bool, Action<GameSession>> AutoTickEnqueues =
+        new Dictionary<bool, Action<GameSession>>
+        {
+            [true] = session => session.Enqueue(
+                AutoTickCommandKey,
+                new Dictionary<string, object?>(),
+                AutoTickIdempotencyKey),
+            [false] = _ => { },
+        };
+
+    /// <summary>Dispose таймера, только когда он создан.</summary>
+    private static readonly IReadOnlyDictionary<bool, Action<GameSession>> AutoTickDisposals =
+        new Dictionary<bool, Action<GameSession>>
+        {
+            [true] = session =>
+            {
+                session._autoTickTimer!.Dispose();
+                session._autoTickTimer = null;
+            },
+            [false] = _ => { },
+        };
+
+    /// <summary>Освобождение ключа идемпотентности, только для маркера авто-тика.</summary>
+    private static readonly IReadOnlyDictionary<bool, Action<GameSession>> AutoTickKeyReleases =
+        new Dictionary<bool, Action<GameSession>>
+        {
+            [true] = session => session._queue.ReleaseKey(AutoTickIdempotencyKey),
+            [false] = _ => { },
+        };
+
+    /// <summary>
+    /// Внутренние capability, не публикуемые в <see cref="GameDefinition"/>:
+    /// маркер авто-тика — не прикладная команда, и он не должен попадать в
+    /// список capability описания игры, снимки и проверки миграций.
+    /// </summary>
+    private static readonly IReadOnlyDictionary<string, CapabilityDefinition> InternalCapabilities =
+        new Dictionary<string, CapabilityDefinition>
+        {
+            [AutoTickCommandKey] = new CapabilityDefinition(AutoTickCommandKey, "Авто-тик движка"),
+        };
+
+    /// <summary>
+    /// Маркер-команда авто-тика: тело пустое, сам факт исполнения двигает игру —
+    /// <see cref="Tick"/> исполняет её как обычную команду, применяет правила и
+    /// увеличивает tick.
+    /// </summary>
+    private sealed class AutoTickCommand : ICommand
+    {
+        public void Execute() { }
     }
 }

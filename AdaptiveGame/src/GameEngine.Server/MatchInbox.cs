@@ -74,6 +74,24 @@ internal sealed class MatchInbox
         return true;
     }
 
+    /// <summary>Восстановление из внешнего снимка (админ-dump/restore): в отличие
+    /// от <see cref="Restart(GameServer)"/> не требует тихого матча — снимок уже
+    /// зафиксирован; порядок очереди и идемпотентность переносятся как при рестарте.</summary>
+    public RestartStatus RestartFrom(GameServer server, GameSnapshot snapshot)
+    {
+        lock (Gate)
+        {
+            var previous = Game;
+            Game = server.Restart(previous.Definition.Id, snapshot);
+            var previousSession = previous.Session;
+            _ = previousSession.Queue.LastEnqueuedSequence <= snapshot.Sequence ||
+                RestoreOutgoing(previousSession, snapshot);
+            previousSession.Stop();
+            _events.Clear();
+            return RestartStatus.Restarted;
+        }
+    }
+
     public bool CanAccess(string? accountId) =>
         Players is not { } pair || pair.First == accountId || pair.Second == accountId;
 

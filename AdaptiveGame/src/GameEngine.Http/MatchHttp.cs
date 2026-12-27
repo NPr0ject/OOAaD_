@@ -18,6 +18,10 @@ public static class MatchHttp
     public static async Task RunAsync(string[] args)
     {
         await using var app = Build(args);
+        // Эксплуатационная поверхность подключается на продакшен-пути; тесты
+        // строят app через Build и мапят нужные группы сами.
+        OperationsHttp.MapOperationsEndpoints(app);
+        AdminHttp.MapAdminEndpoints(app);
         await app.RunAsync();
     }
 

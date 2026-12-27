@@ -21,6 +21,11 @@ public static class GameSnapshotFactory
         IDestroyedObjectSet destroyed = world;
         IMatchmakingState matchmaking = world;
 
+        // Маркер авто-тика — шум живого таймера, а не состояние игры: таймер
+        // не сериализуется, поэтому маркер и его ключ идемпотентности в снимок
+        // не попадают (иначе холодная миграция отвергла бы неизвестную
+        // capability, а после восстановления дедуп заблокировал бы новый тик).
+
         return new GameSnapshot(
             CurrentFormatVersion,
             definition.Id,
@@ -38,8 +43,11 @@ public static class GameSnapshotFactory
             CaptureObjects(objects),
             CaptureDestroyed(destroyed),
             CapturePlayerTeams(matchmaking),
-            session.Queue.KnownIdempotencyKeys.ToArray(),
+            session.Queue.KnownIdempotencyKeys
+                .Where(key => key != GameSession.AutoTickIdempotencyKey)
+                .ToArray(),
             session.Queue.Snapshot()
+                .Where(envelope => envelope.CommandKey != GameSession.AutoTickCommandKey)
                 .Select(envelope => new CommandEnvelopeSnapshot(
                     envelope.Sequence,
                     envelope.ScopeId,
