@@ -106,19 +106,27 @@ public sealed class GameServer
     // держат один и тот же замок, поэтому тик и перенос не пересекаются.
     private readonly ConcurrentDictionary<string, object> _executors = new(StringComparer.Ordinal);
     private Func<GameServer, GameBuildResult, string, GameBuildResult>? _restartFactory;
+    private readonly IGameScheduler _scheduler;
+    // Курсор кругового перезакрепления игр при уменьшении пула воркеров.
+    private long _rebalanceCursor;
     private ServerState _state = ServerState.Starting;
     private readonly object _stateSync = new();
     internal IReadOnlyDictionary<string, MatchInbox> Inboxes { get; init; } =
         new Dictionary<string, MatchInbox>();
 
-    public GameServer(IGameRouter router)
+    public GameServer(IGameRouter router, IGameScheduler? scheduler = null)
     {
         _router = router ?? throw new ArgumentNullException(nameof(router));
+        _scheduler = scheduler ?? new RoundRobinScheduler();
         foreach (var workerId in Enumerable.Range(0, router.WorkerCount))
         {
             _workers[workerId] = new WorkerLoop(workerId, this);
         }
     }
+
+    /// <summary>Планировщик порядка обхода игр воркером (конспект: «планировщик —
+    /// определяет, какой игре отдать предпочтение»).</summary>
+    internal IGameScheduler Scheduler => _scheduler;
 
     /// <summary>
     /// Фабрика пересоздания игры при restart: получает снапшот остановленной
@@ -389,6 +397,91 @@ public sealed class GameServer
             .Select(worker => worker.Snapshot())
             .ToArray();
 
+    /// <summary>
+    /// Масштабирование пула воркеров (конспект: «нужно увеличивать или
+    /// уменьшать количество потоков»). При росте создаются недостающие воркеры;
+    /// при уменьшении игры удаляемых воркеров перезакрепляются round-robin за
+    /// выжившими безопасно — под замком исполнителя, с повторной проверкой
+    /// закрепления (игру могли уже перенести или снять). Возвращает фактическое
+    /// число воркеров.
+    /// </summary>
+    public int ScaleWorkers(int targetWorkerCount)
+    {
+        Require.That(targetWorkerCount > 0,
+            () => new ArgumentOutOfRangeException(nameof(targetWorkerCount), "Target worker count must be positive."));
+
+        foreach (var workerId in Enumerable.Range(0, targetWorkerCount).Where(id => !_workers.ContainsKey(id)))
+        {
+            var worker = new WorkerLoop(workerId, this);
+            _workers[workerId] = worker;
+            _ = State == ServerState.Running && Flow.Once(worker.EnsureStarted);
+        }
+
+        // Игры, закреплённые за воркерами вне целевого пула (снимок: под замком
+        // исполнителя закрепление перепроверяется для каждой игры).
+        var doomedGames = _placements
+            .Where(pair => pair.Value >= targetWorkerCount)
+            .Select(pair => pair.Key)
+            .ToArray();
+        var survivors = _workers.Keys.Where(id => id < targetWorkerCount).ToArray();
+
+        foreach (var gameId in doomedGames)
+        {
+            var movedTo = -1;
+            lock (ExecutorGate(gameId))
+            {
+                // Повторная проверка под замком: игру могли уже перенести или
+                // снять, пока ждали завершения тика прежнего владельца.
+                _ = _placements.GetValueOrDefault(gameId, -1) < targetWorkerCount ||
+                    Flow.Once(() => movedTo = _placements[gameId] = NextSurvivor(survivors));
+            }
+
+            _ = State == ServerState.Running && movedTo >= 0 &&
+                Flow.Once(() => _workers[movedTo].Dispatch(gameId));
+        }
+
+        foreach (var workerId in _workers.Keys.Where(id => id >= targetWorkerCount).ToArray())
+        {
+            _ = _workers.TryRemove(workerId, out var worker) && worker is not null &&
+                Flow.Once(worker.Shutdown);
+        }
+
+        return _workers.Count;
+    }
+
+    /// <summary>Очередной выживший воркер для кругового перезакрепления.</summary>
+    private int NextSurvivor(IReadOnlyList<int> survivors) =>
+        (int)(Interlocked.Increment(ref _rebalanceCursor) % survivors.Count);
+
+    /// <summary>
+    /// Резервный исполнитель (конспект): перегруженные игры — с длиной очереди
+    /// команд больше <paramref name="queueLimit"/> — переносятся на наименее
+    /// загруженного воркера (минимум закреплённых игр, при равенстве — меньший
+    /// id). Возвращает число реально перемещённых игр.
+    /// </summary>
+    public int RelocateOverloaded(int queueLimit)
+    {
+        Require.That(queueLimit >= 0,
+            () => new ArgumentOutOfRangeException(nameof(queueLimit), "Queue limit must be non-negative."));
+
+        var moved = 0;
+        foreach (var gameId in _games.Values
+            .Where(game => game.Session.Queue.Count > queueLimit)
+            .Select(game => game.Definition.Id)
+            .ToArray())
+        {
+            var target = _workers.Keys
+                .OrderBy(id => _placements.Count(pair => pair.Value == id))
+                .ThenBy(id => id)
+                .First();
+            var source = _placements.GetValueOrDefault(gameId, -1);
+            _ = source == target ||
+                Flow.Once(() => moved += Convert.ToInt32(Handoff(gameId, target) == HandoffStatus.Moved));
+        }
+
+        return moved;
+    }
+
     /// <summary>Один тик игры на текущем потоке с явной установкой scope.</summary>
     internal TickResult TickGame(GameBuildResult game)
     {
@@ -503,6 +596,16 @@ public sealed class GameServer
 
         public void RequestPause() => RequestSoftStop();
 
+        /// <summary>
+        /// Остановка воркера при уменьшении пула: немедленный запрос остановки и
+        /// ожидание завершения текущего тика (замок исполнителя уже отпущен).
+        /// </summary>
+        public void Shutdown()
+        {
+            RequestImmediateStop();
+            Join();
+        }
+
         public void Join()
         {
             var thread = _thread;
@@ -557,8 +660,9 @@ public sealed class GameServer
         {
             executedAny = false;
             // Игра могла быть передана другому воркеру после того, как
-            // список был снят: её тикает новый владелец, не мы.
-            foreach (var game in owner.GamesOfWorker(id).Where(game =>
+            // список был снят: её тикает новый владелец, не мы. Порядок обхода
+            // задаёт планировщик (round-robin: ни одна игра не голодает).
+            foreach (var game in owner.Scheduler.Order(id, owner.GamesOfWorker(id)).Where(game =>
                 owner.PlacementOf(game.Definition.Id) == id &&
                 game.World.Status == GameStatus.Running))
             {
