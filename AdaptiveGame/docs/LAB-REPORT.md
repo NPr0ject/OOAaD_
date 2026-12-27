@@ -641,7 +641,12 @@ Namespace-ы с сегментом `Tests`/`Test` исключены из все
 
 ## 8. Результаты проверок
 
-Числа ниже — результат финального прогона **2026-11-29**: `dotnet build
+Актуальный финальный прогон — **2026-12-28** (раздел 8.4): 326 + 29 + 27 =
+**382** теста, 0 warnings, счётчик ветвлений 82 ≤ 99,
+`verify.ps1` — «Все проверки пройдены: 15». Ниже — более ранние прогоны,
+оставлены как история.
+
+Числа первого прогона — результат прогона **2026-11-29**: `dotnet build
 AdaptiveGame\GameEngine.sln` дал 0 warnings и 0 errors, тесты — 122 + 29 + 27 =
 **178** пройдено, 0 пропущено (`[Theory]`/`[InlineData]` — 0, поэтому число
 атрибутов равно числу тест-кейсов). `pwsh -File AdaptiveGame\tools\verify.ps1`
@@ -653,13 +658,13 @@ AdaptiveGame\GameEngine.sln` дал 0 warnings и 0 errors, тесты — 122 +
 | Команда | Ожидаемый результат |
 |---|---|
 | `dotnet build AdaptiveGame\GameEngine.sln` | 0 warnings, 0 errors (число проектов в solution — 15: 12 в `src`, 3 в `tests`) |
-| `dotnet test AdaptiveGame\tests\GameEngine.Tests\GameEngine.Tests.csproj --no-build` | 122 пройдено, 0 падений, 0 пропущено |
+| `dotnet test AdaptiveGame\tests\GameEngine.Tests\GameEngine.Tests.csproj --no-build` | 326 пройдено, 0 падений, 0 пропущено |
 | `dotnet test AdaptiveGame\tests\GameEngine.ArchTests\GameEngine.ArchTests.csproj --no-build` | 29 пройдено, 0 падений, 0 пропущено |
 | `dotnet test AdaptiveGame\tests\GameEngine.Analyzers.Tests\GameEngine.Analyzers.Tests.csproj --no-build` | 27 пройдено (правила GE0001…GE0004), 0 падений |
 | `dotnet run --project AdaptiveGame\src\GameEngine.Demo\GameEngine.Demo.csproj` | две игры в разных scope; `ship-1` сдвигается на `(2, 0)` и теряет топливо, `tank-1` — на `(0, 1)`; `IntentMove` принят, tick = 1 |
 | `dotnet run --project AdaptiveGame\src\GameEngine.Demo\GameEngine.Demo.csproj -- run --file AdaptiveGame\games\starships.game` | `Loaded 'Starships'`, `ship-1 (Starship) position=(0, 0)`, уникальных scope — 1 |
 | `... -- run --file AdaptiveGame\games\starships.game --file AdaptiveGame\games\tanks.game` | две игры, `Loaded games: 2; unique scopes: 2` |
-| `AdaptiveGame\tools\verify.ps1` | пять шагов OK: сборка решения, три тестовых проекта, demo без аргументов, demo по каждому `games/*.game` (chess, starships, tanks), HTTP smoke (`/api/health`, `/api/state`, `POST /api/commands`, `POST /api/tick`, `GET /api/snapshot`, `POST /api/stop`) — «Все проверки пройдены: 9» (5 стадий дают 9 записей итоговой таблицы: сборка, 3 тестовых проекта, demo, 3 файла игр, HTTP smoke) |
+| `AdaptiveGame\tools\verify.ps1` | пять шагов OK: сборка решения, три тестовых проекта, demo без аргументов, demo по каждому `games/*.game` (9 файлов), HTTP smoke (`/api/health`, `/api/state`, `POST /api/commands`, `POST /api/tick`, `GET /api/snapshot`, `POST /api/stop`) — «Все проверки пройдены: 15» |
 
 ### 8.2. Число тест-методов по файлам (исторические замеры, 2026-11-28)
 
@@ -739,7 +744,27 @@ AdaptiveGame\GameEngine.sln` дал 0 warnings и 0 errors, тесты — 122 +
 Промежуточный файл-зонд `tests\GameEngine.Tests\TempProbe.cs` из второго замера
 в финальном состоянии удалён.
 
-### 8.4. Текущий прогон (2026-11-29)
+### 8.4. Финальный прогон (2026-12-28)
+
+| Проверка | Результат |
+|---|---|
+| `dotnet build AdaptiveGame\GameEngine.sln -c Release` | 0 warnings, 0 errors; диагностик `GE****` — 0 |
+| `GameEngine.Tests` | **326** пройдено, 0 пропущено |
+| `GameEngine.ArchTests` | **29** пройдено, 0 пропущено |
+| `GameEngine.Analyzers.Tests` | **27** пройдено, 0 пропущено |
+| **Всего** | **382** теста; `[Fact]`/`[Theory]`/`[InlineData]` — без параметризации, число тестов равно числу пройденных кейсов |
+| Счётчик ветвлений (`if`/`?:`/`switch` в `AdaptiveGame/src`) | **82** (бюджет 99, шлюз CI — 99) |
+| `pwsh -File AdaptiveGame\tools\verify.ps1` | «Все проверки пройдены: 15»: сборка, три тестовых проекта, demo без аргументов, demo по каждому из `games/*.game` (arena-fire, chess, movement-free, movement-heading, movement-maneuver, movement-paid, movement-tracks, starships, tanks), HTTP smoke (`/api/health`, `/api/state`, `POST /api/commands`, `POST /api/tick`, `GET /api/snapshot`, `POST /api/stop`) |
+
+Число тестов выросло со 178 до 382 за этапы 2–5 плана (матч-изоляция,
+валидация DSL, league-scopes, атомарные события, передача и миграция матча
+между воркерами), конспект-паритета (PR #46), эксплуатационных механизмов
+сервера (PR #47: аккаунты, heartbeat, cleanup, graceful drain), арены
+(PR #48: лента событий, насос тиков, идемпотентный авто-тик) и кинематики
+(PR #49: инерция, фитиль снарядов, попадания). Разбивка по файлам для
+последних приращений не пересчитывалась — достоверны итоги прогона.
+
+### 8.5. Исторический прогон (2026-11-29)
 
 | Проверка | Результат |
 |---|---|
