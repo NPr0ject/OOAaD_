@@ -76,28 +76,21 @@ internal sealed class DslCommand : ICommand
                 }
             }
 
-            foreach (var item in _context.ObjectStore.Objects.ToArray())
+            foreach (var item in _context.ObjectStore.Objects.ToArray().Where(item => !beforeIds.Contains(item.Id)))
             {
-                if (!beforeIds.Contains(item.Id))
-                {
-                    _context.ObjectStore.Remove(item.Id);
-                }
+                _context.ObjectStore.Remove(item.Id);
             }
 
-            foreach (var id in _context.DestroyedObjects.Destroyed.ToArray())
+            foreach (var id in _context.DestroyedObjects.Destroyed.ToArray().Where(id => !beforeDestroyed.Contains(id)))
             {
-                if (!beforeDestroyed.Contains(id))
-                {
-                    _context.DestroyedObjects.UnmarkDestroyed(id);
-                }
+                _context.DestroyedObjects.UnmarkDestroyed(id);
             }
 
-            foreach (var id in beforeDestroyed)
+            foreach (var id in beforeDestroyed.Where(id =>
+                         _context.ObjectStore.Find(id) is not null &&
+                         !_context.DestroyedObjects.IsDestroyed(id)))
             {
-                if (_context.ObjectStore.Find(id) is not null && !_context.DestroyedObjects.IsDestroyed(id))
-                {
-                    _context.DestroyedObjects.MarkDestroyed(id);
-                }
+                _context.DestroyedObjects.MarkDestroyed(id);
             }
 
             throw;
@@ -158,12 +151,10 @@ internal sealed class DslCommand : ICommand
         switch (statement)
         {
             case DslCheckStatement check:
-                if (!ToBoolean(Evaluate(check.Condition, execution)))
-                {
-                    throw new CommandRejectedException(
-                        $"DSL check failed at line {check.Line}: {Describe(check.Condition)}.");
-                }
-
+                Require.That(
+                    ToBoolean(Evaluate(check.Condition, execution)),
+                    () => new CommandRejectedException(
+                        $"DSL check failed at line {check.Line}: {Describe(check.Condition)}."));
                 break;
 
             case DslAssignmentStatement assignment:
@@ -190,15 +181,11 @@ internal sealed class DslCommand : ICommand
                 throw DslReturnSignal.Instance;
 
             case DslIfStatement conditional:
-                if (ToBoolean(Evaluate(conditional.Condition, execution)))
-                {
-                    ExecuteStatements(conditional.Then, execution);
-                }
-                else
-                {
-                    ExecuteStatements(conditional.Else, execution);
-                }
-
+                ExecuteStatements(
+                    ToBoolean(Evaluate(conditional.Condition, execution))
+                        ? conditional.Then
+                        : conditional.Else,
+                    execution);
                 break;
 
             default:
@@ -213,40 +200,41 @@ internal sealed class DslCommand : ICommand
     {
         var value = Evaluate(assignment.Value, execution);
 
-        if (assignment.Target is DslIdentifier identifier)
+        switch (assignment.Target)
         {
-            execution.Set(identifier.Name, value);
-            return;
-        }
+            case DslIdentifier identifier:
+                execution.Set(identifier.Name, value);
+                return;
 
-        if (assignment.Target is not DslMemberAccess memberAccess)
-        {
-            throw new CommandRejectedException(
-                $"Assignment target at line {assignment.Line} must be a property or variable.");
-        }
+            case DslMemberAccess { Target: DslMemberAccess }:
+                throw new CommandRejectedException(
+                    "Nested property assignment is not supported in DSL v0.");
 
-        if (memberAccess.Target is DslMemberAccess)
-        {
-            throw new CommandRejectedException(
-                "Nested property assignment is not supported in DSL v0.");
-        }
-
-        var target = Evaluate(memberAccess.Target, execution);
-        if (target is IMutableGameItem mutableItem)
-        {
-            mutableItem.SetProperty(memberAccess.Member, value);
-            return;
-        }
-
-        if (target is IDictionary<string, object?> dictionary)
-        {
-            dictionary[memberAccess.Member] = value;
-            return;
+            case DslMemberAccess memberAccess:
+                AssignMember(memberAccess, value, execution);
+                return;
         }
 
         throw new CommandRejectedException(
-            $"Cannot assign '{memberAccess.Member}': target is " +
-            $"'{target?.GetType().FullName ?? "null"}', not a game item.");
+            $"Assignment target at line {assignment.Line} must be a property or variable.");
+    }
+
+    private static void AssignMember(DslMemberAccess memberAccess, object? value, DslExecutionContext execution)
+    {
+        switch (Evaluate(memberAccess.Target, execution))
+        {
+            case IMutableGameItem mutableItem:
+                mutableItem.SetProperty(memberAccess.Member, value);
+                return;
+
+            case IDictionary<string, object?> dictionary:
+                dictionary[memberAccess.Member] = value;
+                return;
+
+            default:
+                throw new CommandRejectedException(
+                    $"Cannot assign '{memberAccess.Member}': target is not a game item.");
+        }
     }
 
     private static void ExecuteCommand(
@@ -254,8 +242,8 @@ internal sealed class DslCommand : ICommand
         IReadOnlyList<DslExpression> argumentExpressions,
         DslExecutionContext execution)
     {
-        var definition = RequireRuntimeDeclaration(execution.Commands, name,
-            () => $"DSL command '{name}' is not defined.");
+        var definition = execution.Commands.ValueOr(name,
+            () => new CommandRejectedException($"DSL command '{name}' is not defined."));
 
         var arguments = argumentExpressions
             .Select(expression => Evaluate(expression, execution))
@@ -273,14 +261,14 @@ internal sealed class DslCommand : ICommand
         DslSpawnStatement spawn,
         DslExecutionContext execution)
     {
-        if (execution.Context.ObjectStore.Find(spawn.Id) is not null)
-        {
-            throw new CommandRejectedException(
-                $"Cannot spawn object '{spawn.Id}': an object with that id already exists.");
-        }
+        Require.That(
+            execution.Context.ObjectStore.Find(spawn.Id) is null,
+            () => new CommandRejectedException(
+                $"Cannot spawn object '{spawn.Id}': an object with that id already exists."));
 
-        var type = RequireRuntimeDeclaration(execution.ObjectTypes, spawn.TypeName,
-            () => $"Cannot spawn object '{spawn.Id}': unknown type '{spawn.TypeName}'.");
+        var type = execution.ObjectTypes.ValueOr(spawn.TypeName,
+            () => new CommandRejectedException(
+                $"Cannot spawn object '{spawn.Id}': unknown type '{spawn.TypeName}'."));
 
         var properties = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
         foreach (var property in type.Properties)
@@ -300,17 +288,6 @@ internal sealed class DslCommand : ICommand
             }));
     }
 
-    private static T RequireRuntimeDeclaration<T>(
-        IReadOnlyDictionary<string, T> declarations, string name, Func<string> error)
-    {
-        if (!declarations.TryGetValue(name, out var declaration))
-        {
-            throw new CommandRejectedException(error());
-        }
-
-        return declaration;
-    }
-
     private static void ExecuteDestroy(
         DslDestroyStatement destroy,
         DslExecutionContext execution)
@@ -323,11 +300,8 @@ internal sealed class DslCommand : ICommand
             _ => null
         };
 
-        if (item is null)
-        {
-            throw new CommandRejectedException(
-                $"Cannot destroy object at line {destroy.Line}: target was not found.");
-        }
+        item = Require.Present(item, () => new CommandRejectedException(
+            $"Cannot destroy object at line {destroy.Line}: target was not found."));
 
         execution.Context.DestroyedObjects.MarkDestroyed(item.Id);
         execution.Context.Events.Publish(new GameEvent(
@@ -382,20 +356,36 @@ internal sealed class DslCommand : ICommand
             ToNumber(Evaluate(vector.Components[1], execution)));
     }
 
+    private static readonly IReadOnlyDictionary<string, Func<object?, object?>> UnaryOperators =
+        new Dictionary<string, Func<object?, object?>>
+        {
+            ["!"] = value => !ToBoolean(value),
+            ["-"] = value => -ToNumber(value),
+            ["+"] = value => ToNumber(value)
+        };
+
     private static object? EvaluateUnary(
         DslUnaryExpression unary,
         DslExecutionContext execution)
     {
         var value = Evaluate(unary.Operand, execution);
-        return unary.Operator switch
-        {
-            "!" => !ToBoolean(value),
-            "-" => -ToNumber(value),
-            "+" => ToNumber(value),
-            _ => throw new CommandRejectedException(
-                $"Unsupported unary operator '{unary.Operator}'.")
-        };
+        return UnaryOperators.ValueOr(unary.Operator, () => new CommandRejectedException(
+            $"Unsupported unary operator '{unary.Operator}'."))(value);
     }
+
+    private static readonly IReadOnlyDictionary<(string Name, int Arity), Func<object?[], DslExecutionContext, object?>> Functions =
+        new Dictionary<(string, int), Func<object?[], DslExecutionContext, object?>>
+        {
+            [("Distance", 2)] = (arguments, _) => (ToVector(arguments[0]) - ToVector(arguments[1])).Length,
+            [("Cell", 2)] = (arguments, _) => new Vector2(ToNumber(arguments[0]), ToNumber(arguments[1])),
+            [("Abs", 1)] = (arguments, _) => Math.Abs(ToNumber(arguments[0])),
+            [("Min", 2)] = (arguments, _) => Math.Min(ToNumber(arguments[0]), ToNumber(arguments[1])),
+            [("Max", 2)] = (arguments, _) => Math.Max(ToNumber(arguments[0]), ToNumber(arguments[1])),
+            [("Random", 0)] = (_, execution) => execution.Context.RandomState.Random.NextDouble(),
+            [("RandomInt", 2)] = (arguments, execution) => execution.Context.RandomState.Random.NextInt(
+                (int)ToNumber(arguments[0]),
+                (int)ToNumber(arguments[1]))
+        };
 
     private static object? EvaluateFunction(
         DslCallExpression call,
@@ -405,140 +395,108 @@ internal sealed class DslCommand : ICommand
             .Select(expression => Evaluate(expression, execution))
             .ToArray();
 
-        return call.Name switch
-        {
-            "Distance" when arguments.Length == 2 =>
-                (ToVector(arguments[0]) - ToVector(arguments[1])).Length,
-            "Cell" when arguments.Length == 2 =>
-                new Vector2(ToNumber(arguments[0]), ToNumber(arguments[1])),
-            "Abs" when arguments.Length == 1 =>
-                Math.Abs(ToNumber(arguments[0])),
-            "Min" when arguments.Length == 2 =>
-                Math.Min(ToNumber(arguments[0]), ToNumber(arguments[1])),
-            "Max" when arguments.Length == 2 =>
-                Math.Max(ToNumber(arguments[0]), ToNumber(arguments[1])),
-            "Random" when arguments.Length == 0 =>
-                execution.Context.RandomState.Random.NextDouble(),
-            "RandomInt" when arguments.Length == 2 =>
-                execution.Context.RandomState.Random.NextInt(
-                    (int)ToNumber(arguments[0]),
-                    (int)ToNumber(arguments[1])),
-            _ => throw new CommandRejectedException(
-                $"Unknown DSL function '{call.Name}' or wrong argument count.")
-        };
+        return Functions.ValueOr((call.Name, arguments.Length), () => new CommandRejectedException(
+            $"Unknown DSL function '{call.Name}' or wrong argument count."))(arguments, execution);
     }
+
+    private static readonly IReadOnlyDictionary<string, Func<object?, object?, object?>> BinaryOperators =
+        new Dictionary<string, Func<object?, object?, object?>>
+        {
+            ["=="] = (left, right) => AreEqual(left, right),
+            ["!="] = (left, right) => !AreEqual(left, right),
+            ["<"] = (left, right) => ToNumber(left) < ToNumber(right),
+            ["<="] = (left, right) => ToNumber(left) <= ToNumber(right),
+            [">"] = (left, right) => ToNumber(left) > ToNumber(right),
+            [">="] = (left, right) => ToNumber(left) >= ToNumber(right),
+            ["+"] = EvaluateAddition,
+            ["-"] = EvaluateSubtraction,
+            ["*"] = EvaluateMultiplication,
+            ["/"] = EvaluateDivision
+        };
 
     private static object? EvaluateBinary(string @operator, object? left, object? right)
     {
-        switch (@operator)
+        return BinaryOperators.ValueOr(@operator, () => new CommandRejectedException(
+            $"Unsupported binary operator '{@operator}'."))(left, right);
+    }
+
+    private static object? EvaluateAddition(object? left, object? right)
+    {
+        return (left, right) switch
         {
-            case "==":
-                return AreEqual(left, right);
-            case "!=":
-                return !AreEqual(left, right);
-            case "<":
-                return ToNumber(left) < ToNumber(right);
-            case "<=":
-                return ToNumber(left) <= ToNumber(right);
-            case ">":
-                return ToNumber(left) > ToNumber(right);
-            case ">=":
-                return ToNumber(left) >= ToNumber(right);
-            case "+":
-                if (left is Vector2 leftVector && right is Vector2 rightVector)
-                {
-                    return leftVector + rightVector;
-                }
+            (Vector2 leftVector, Vector2 rightVector) => leftVector + rightVector,
+            _ when left is string || right is string => Convert.ToString(left, CultureInfo.InvariantCulture) +
+                                                       Convert.ToString(right, CultureInfo.InvariantCulture),
+            _ => ToNumber(left) + ToNumber(right)
+        };
+    }
 
-                if (left is string leftString || right is string)
-                {
-                    return Convert.ToString(left, CultureInfo.InvariantCulture) +
-                           Convert.ToString(right, CultureInfo.InvariantCulture);
-                }
+    private static object? EvaluateSubtraction(object? left, object? right)
+    {
+        return (left, right) switch
+        {
+            (Vector2 minuend, Vector2 subtrahend) => minuend - subtrahend,
+            (Vector2 vector, _) => vector - new Vector2(ToNumber(right), ToNumber(right)),
+            _ => ToNumber(left) - ToNumber(right)
+        };
+    }
 
-                return ToNumber(left) + ToNumber(right);
-            case "-":
-                if (left is Vector2 minuend && right is Vector2 subtrahend)
-                {
-                    return minuend - subtrahend;
-                }
+    private static object? EvaluateMultiplication(object? left, object? right)
+    {
+        return (left, right) switch
+        {
+            (Vector2 vectorLeft, _) when right is not Vector2 => vectorLeft * ToNumber(right),
+            (_, Vector2 vectorRight) when left is not Vector2 => vectorRight * ToNumber(left),
+            _ => ToNumber(left) * ToNumber(right)
+        };
+    }
 
-                if (left is Vector2 vector && right is not Vector2)
-                {
-                    return vector - new Vector2(ToNumber(right), ToNumber(right));
-                }
-
-                return ToNumber(left) - ToNumber(right);
-            case "*":
-                if (left is Vector2 vectorLeft && right is not Vector2)
-                {
-                    return vectorLeft * ToNumber(right);
-                }
-
-                if (left is not Vector2 && right is Vector2 vectorRight)
-                {
-                    return vectorRight * ToNumber(left);
-                }
-
-                return ToNumber(left) * ToNumber(right);
-            case "/":
-                if (left is Vector2 dividend && right is not Vector2)
-                {
-                    return dividend * (1d / ToNumber(right));
-                }
-
-                return ToNumber(left) / ToNumber(right);
-            default:
-                throw new CommandRejectedException($"Unsupported binary operator '{@operator}'.");
-        }
+    private static object? EvaluateDivision(object? left, object? right)
+    {
+        return (left, right) switch
+        {
+            (Vector2 dividend, _) when right is not Vector2 => dividend * (1d / ToNumber(right)),
+            _ => ToNumber(left) / ToNumber(right)
+        };
     }
 
     private static object? GetMember(object? target, string member, int line)
     {
-        if (target is null)
+        return target switch
         {
-            throw new CommandRejectedException(
-                $"Cannot read '{member}' at line {line}: target is null.");
-        }
+            null => throw new CommandRejectedException(
+                $"Cannot read '{member}' at line {line}: target is null."),
+            IGameItem item => ReadItemMember(item, member),
+            Vector2 vector => VectorMember(vector, member),
+            IDictionary<string, object?> genericDictionary =>
+                ReadDictionaryMember(
+                    member, genericDictionary.TryGetValue(member, out var value), () => value!),
+            IDictionary dictionary =>
+                ReadDictionaryMember(member, dictionary.Contains(member), () => dictionary[member]!),
+            _ => ReadClrMember(target, member,
+                () => $"Cannot read member '{member}' from '{target.GetType().FullName}'.")
+        };
+    }
 
-        if (target is IGameItem item)
-        {
-            foreach (var property in item.Properties)
-            {
-                if (string.Equals(property.Key, member, StringComparison.OrdinalIgnoreCase))
-                {
-                    return property.Value;
-                }
-            }
-
-            return ReadClrMember(item, member,
+    private static object? ReadItemMember(IGameItem item, string member)
+    {
+        var match = item.Properties
+            .FirstOrDefault(pair => string.Equals(pair.Key, member, StringComparison.OrdinalIgnoreCase));
+        return match.Key is not null
+            ? match.Value
+            : ReadClrMember(item, member,
                 () => $"Game item '{item.Id}' has no property '{member}'.");
-        }
+    }
 
-        if (target is Vector2 vector)
+    private static object? VectorMember(Vector2 vector, string member)
+    {
+        return member.ToLowerInvariant() switch
         {
-            return member.ToLowerInvariant() switch
-            {
-                "x" => vector.X,
-                "y" => vector.Y,
-                _ => throw new CommandRejectedException(
-                    $"Vector2 has no member '{member}'.")
-            };
-        }
-
-        if (target is IDictionary<string, object?> genericDictionary)
-        {
-            return ReadDictionaryMember(member, genericDictionary.TryGetValue(member, out var value),
-                () => value);
-        }
-
-        if (target is IDictionary dictionary)
-        {
-            return ReadDictionaryMember(member, dictionary.Contains(member), () => dictionary[member]);
-        }
-
-        return ReadClrMember(target, member,
-            () => $"Cannot read member '{member}' from '{target.GetType().FullName}'.");
+            "x" => vector.X,
+            "y" => vector.Y,
+            _ => throw new CommandRejectedException(
+                $"Vector2 has no member '{member}'.")
+        };
     }
 
     private static object? ReadDictionaryMember(string member, bool exists, Func<object?> read)
@@ -576,18 +534,22 @@ internal sealed class DslCommand : ICommand
         return Equals(left, right);
     }
 
+    private static readonly IReadOnlyDictionary<Type, Func<object?, double>> NumberConverters =
+        new Dictionary<Type, Func<object?, double>>
+        {
+            [typeof(double)] = value => (double)value!,
+            [typeof(float)] = value => (float)value!,
+            [typeof(int)] = value => (int)value!,
+            [typeof(long)] = value => (long)value!,
+            [typeof(decimal)] = value => (double)(decimal)value!
+        };
+
     private static double ToNumber(object? value)
     {
-        return value switch
-        {
-            double number => number,
-            float number => number,
-            int number => number,
-            long number => number,
-            decimal number => (double)number,
-            _ => throw new CommandRejectedException(
-                $"Expected number, got '{value?.GetType().FullName ?? "null"}'.")
-        };
+        var present = Require.Present(value, () => new CommandRejectedException(
+            "Expected number, got 'null'."));
+        return NumberConverters.ValueOr(present.GetType(), () => new CommandRejectedException(
+            $"Expected number, got '{present.GetType().FullName}'."))(present);
     }
 
     private static Vector2 ToVector(object? value)
@@ -598,33 +560,51 @@ internal sealed class DslCommand : ICommand
                 $"Expected Vector2, got '{value?.GetType().FullName ?? "null"}'.");
     }
 
+    private static readonly IReadOnlyDictionary<Type, Func<object?, bool>> BooleanConverters =
+        new Dictionary<Type, Func<object?, bool>>
+        {
+            [typeof(bool)] = value => (bool)value!,
+            [typeof(double)] = value => Math.Abs((double)value!) > double.Epsilon,
+            [typeof(float)] = value => Math.Abs((float)value!) > float.Epsilon,
+            [typeof(int)] = value => (int)value! != 0
+        };
+
     private static bool ToBoolean(object? value)
     {
-        return value switch
-        {
-            bool boolean => boolean,
-            double number => Math.Abs(number) > double.Epsilon,
-            float number => Math.Abs(number) > float.Epsilon,
-            int number => number != 0,
-            _ => throw new CommandRejectedException(
-                $"Expected boolean, got '{value?.GetType().FullName ?? "null"}'.")
-        };
+        var present = Require.Present(value, () => new CommandRejectedException(
+            "Expected boolean, got 'null'."));
+        return BooleanConverters.ValueOr(present.GetType(), () => new CommandRejectedException(
+            $"Expected boolean, got '{present.GetType().FullName}'."))(present);
     }
 
     private static bool IsNumber(object? value) =>
         value is double or float or int or long or decimal;
 
-    private static string Describe(DslExpression expression) => expression switch
+    private static readonly IReadOnlyDictionary<Type, Func<DslExpression, string>> Descriptions =
+        new Dictionary<Type, Func<DslExpression, string>>
+        {
+            [typeof(DslIdentifier)] = expression => ((DslIdentifier)expression).Name,
+            [typeof(DslLiteral)] = expression => Convert.ToString(
+                ((DslLiteral)expression).Value, CultureInfo.InvariantCulture) ?? "null",
+            [typeof(DslMemberAccess)] = expression =>
+                $"{Describe(((DslMemberAccess)expression).Target)}.{((DslMemberAccess)expression).Member}",
+            [typeof(DslBinaryExpression)] = expression =>
+                $"{Describe(((DslBinaryExpression)expression).Left)} " +
+                $"{((DslBinaryExpression)expression).Operator} " +
+                $"{Describe(((DslBinaryExpression)expression).Right)}",
+            [typeof(DslUnaryExpression)] = expression =>
+                $"{((DslUnaryExpression)expression).Operator}{Describe(((DslUnaryExpression)expression).Operand)}",
+            [typeof(DslCallExpression)] = expression => $"{((DslCallExpression)expression).Name}(...)",
+            [typeof(DslVectorExpression)] = expression =>
+                $"({string.Join(", ", ((DslVectorExpression)expression).Components.Select(Describe))})"
+        };
+
+    private static string Describe(DslExpression expression)
     {
-        DslIdentifier identifier => identifier.Name,
-        DslLiteral literal => Convert.ToString(literal.Value, CultureInfo.InvariantCulture) ?? "null",
-        DslMemberAccess member => $"{Describe(member.Target)}.{member.Member}",
-        DslBinaryExpression binary => $"{Describe(binary.Left)} {binary.Operator} {Describe(binary.Right)}",
-        DslUnaryExpression unary => $"{unary.Operator}{Describe(unary.Operand)}",
-        DslCallExpression call => $"{call.Name}(...)",
-        DslVectorExpression vector => $"({string.Join(", ", vector.Components.Select(Describe))})",
-        _ => expression.GetType().Name
-    };
+        return Descriptions.TryGetValue(expression.GetType(), out var describe)
+            ? describe(expression)
+            : expression.GetType().Name;
+    }
 }
 
 internal sealed class DslExecutionContext

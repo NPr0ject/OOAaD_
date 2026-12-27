@@ -9,11 +9,9 @@ internal sealed class StepEventSink(IGameEventSink destination) : IGameEventSink
 
     public InMemoryGameEventSink Begin()
     {
-        if (_pending is not null)
-        {
-            throw new InvalidOperationException("A command is already executing in this session.");
-        }
-
+        Require.That(
+            _pending is null,
+            () => new InvalidOperationException("A command is already executing in this session."));
         return _pending = new InMemoryGameEventSink();
     }
 

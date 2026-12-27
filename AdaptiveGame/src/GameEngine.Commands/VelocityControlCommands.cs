@@ -122,11 +122,7 @@ public sealed class EndMovementCommand : ICommand
 
 internal static class MovementPrecondition
 {
-    internal static void Require(IVelocityControlledObject moving, bool expected, Func<string> error)
-    {
-        if (moving.IsMoving != expected)
-        {
-            throw new CommandRejectedException(error());
-        }
-    }
+    internal static void Require(IVelocityControlledObject moving, bool expected, Func<string> error) =>
+        Abstractions.Require.That(moving.IsMoving == expected,
+            () => new CommandRejectedException(error()));
 }

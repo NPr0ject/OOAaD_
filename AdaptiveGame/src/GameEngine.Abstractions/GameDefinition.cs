@@ -130,7 +130,7 @@ public sealed class GameDefinition
                 CultureInfo.InvariantCulture,
                 $"V({vector.X:R},{vector.Y:R})"),
             string text => $"s:{text}",
-            bool boolean => boolean ? "b:true" : "b:false",
+            bool boolean => $"b:{boolean.ToString().ToLowerInvariant()}",
             IFormattable formattable => "n:" + formattable.ToString(null, CultureInfo.InvariantCulture),
             IReadOnlyDictionary<string, object?> dictionary => "{" + string.Join(
                 ",",

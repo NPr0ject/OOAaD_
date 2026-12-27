@@ -32,23 +32,16 @@ public class GameItemAdapterProxy : DispatchProxy
 
     protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
     {
-        if (targetMethod is null)
-        {
-            throw new ArgumentNullException(nameof(targetMethod));
-        }
-
+        var method = targetMethod ?? throw new ArgumentNullException(nameof(targetMethod));
         var arguments = args ?? EmptyArguments;
 
-        if (AdapterPropertyDispatcher.IsPropertyAccessor(targetMethod, out var propertyName))
-        {
-            return _properties.Invoke(
-                targetMethod,
+        return AdapterPropertyDispatcher.IsPropertyAccessor(method, out var propertyName)
+            ? _properties.Invoke(
+                method,
                 propertyName,
                 _contractType,
                 _item,
-                arguments);
-        }
-
-        return _methods.Invoke(_item, _contractType, targetMethod, arguments);
+                arguments)
+            : _methods.Invoke(_item, _contractType, method, arguments);
     }
 }

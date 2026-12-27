@@ -26,9 +26,9 @@ public static class GameBuilderDslExtensions
 
         foreach (var objectType in game.Definition.ObjectTypes)
         {
-            var capabilities = game.ObjectCapabilities.TryGetValue(objectType.Name, out var found)
-                ? found
-                : new Dictionary<string, CapabilityCommandFactory>();
+            // Отсутствующие типы объектов получают пустой набор capability.
+            var capabilities = game.ObjectCapabilities.GetValueOrDefault(objectType.Name) ??
+                new Dictionary<string, CapabilityCommandFactory>();
 
             builder.WithObjectType(objectType.Name, typeBuilder =>
             {

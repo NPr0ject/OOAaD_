@@ -29,38 +29,56 @@ public static class MigrationReplicaWorker
             .Where(arg => arg.StartsWith("--game=", StringComparison.Ordinal))
             .Select(arg => arg["--game=".Length..])
             .FirstOrDefault();
-        if (string.IsNullOrWhiteSpace(gameId))
-        {
-            Console.Error.WriteLine("Usage: GameEngine.Demo --migration-replica --game=<id>");
-            return 2;
-        }
+        return ReplicaRunners[IsGameId(gameId)](gameId ?? string.Empty);
+    }
 
+    private static bool IsGameId(string? gameId) => !string.IsNullOrWhiteSpace(gameId);
+
+    private static int RunReplica(string gameId)
+    {
         var game = BuildReplicaGame(gameId);
         var replica = new HotMigrationReplica(game.Session);
 
-        string? line;
-        while ((line = Console.ReadLine()) is not null)
+        // Пустые строки протокола пропускаются (Where — без if-сторожа в теле).
+        foreach (var line in ReadLines().Where(line => line.Length > 0))
         {
-            if (line.Length == 0)
-            {
-                continue;
-            }
-
             using var request = JsonDocument.Parse(line);
             var root = request.RootElement;
             var kind = root.GetProperty("kind").GetString();
             var payload = root.TryGetProperty("payload", out var raw) ? raw.GetString() : null;
-            var response = kind switch
+            var response = (kind, payload) switch
             {
-                "snapshot" => ApplySnapshot(replica, payload),
-                "delta" => ApplyDelta(replica, payload),
-                "handover" => Handover(replica, game, payload),
+                // Отсутствие payload — ошибка протокола для любого kind.
+                (_, null) => Error(kind!),
+                ("snapshot", _) => ApplySnapshot(replica, payload!),
+                ("delta", _) => ApplyDelta(replica, payload!),
+                ("handover", _) => Handover(replica, game, payload!),
                 _ => new Dictionary<string, object?> { ["kind"] = kind, ["status"] = "error" }
             };
             Console.WriteLine(JsonSerializer.Serialize(response));
         }
 
         return 0;
+    }
+
+    /// <summary>Запуск реплики только при валидном --game=<id>, иначе usage и код 2.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<string, int>> ReplicaRunners =
+        new Dictionary<bool, Func<string, int>>
+        {
+            [true] = RunReplica,
+            [false] = _ =>
+            {
+                Console.Error.WriteLine("Usage: GameEngine.Demo --migration-replica --game=<id>");
+                return 2;
+            },
+        };
+
+    private static IEnumerable<string> ReadLines()
+    {
+        while (Console.ReadLine() is { } line)
+        {
+            yield return line;
+        }
     }
 
     /// <summary>Игра-реплика: та же структура определения, что у ведущего
@@ -74,11 +92,9 @@ public static class MigrationReplicaWorker
             .WithObjectType("Unit", type => type
                 .Capability("Act", (context, item, _) => new DelegateCommand(() =>
                 {
-                    if (item is IMutableGameItem mutable)
-                    {
-                        var done = Convert.ToInt32(mutable.GetProperty("Done"));
-                        mutable.SetProperty("Done", done + 1);
-                    }
+                    // Не-изменяемый объект просто не получает инкремент (?. без ветвления).
+                    var mutable = item as IMutableGameItem;
+                    mutable?.SetProperty("Done", Convert.ToInt32(mutable.GetProperty("Done")) + 1);
                 })))
             .WithInitialObject("a", "Unit", new Dictionary<string, object?> { ["Done"] = 0 })
             .Build();
@@ -87,13 +103,8 @@ public static class MigrationReplicaWorker
     }
 
     private static IReadOnlyDictionary<string, object?> ApplySnapshot(
-        HotMigrationReplica replica, string? payload)
+        HotMigrationReplica replica, string payload)
     {
-        if (payload is null)
-        {
-            return Error("snapshot");
-        }
-
         try
         {
             replica.ApplySnapshot(GameSnapshotSerializer.FromJson(payload));
@@ -112,26 +123,22 @@ public static class MigrationReplicaWorker
     }
 
     private static IReadOnlyDictionary<string, object?> ApplyDelta(
-        HotMigrationReplica replica, string? payload)
+        HotMigrationReplica replica, string payload)
     {
-        if (payload is null)
-        {
-            return Error("delta");
-        }
-
         var delta = JsonSerializer.Deserialize<GameSnapshotDelta>(payload, SnapshotJson.Options);
-        if (delta is null)
-        {
-            return Error("delta");
-        }
+        return DeltaOutcomes[delta is not null](replica, delta!);
+    }
 
+    private static IReadOnlyDictionary<string, object?> ApplyDeltaCore(
+        HotMigrationReplica replica, GameSnapshotDelta delta)
+    {
         try
         {
             var status = replica.ApplyDelta(delta);
             return new Dictionary<string, object?>
             {
                 ["kind"] = "delta",
-                ["status"] = status == DeltaApplyStatus.Applied ? "applied" : "duplicate",
+                ["status"] = DeltaStatuses[status == DeltaApplyStatus.Applied],
                 ["sequence"] = replica.LastSequence
             };
         }
@@ -150,13 +157,8 @@ public static class MigrationReplicaWorker
     /// (в нём очередь неразобранных команд и история idempotency-ключей),
     /// разгоняет очередь и печатает суммарное состояние.</summary>
     private static IReadOnlyDictionary<string, object?> Handover(
-        HotMigrationReplica replica, GameBuildResult game, string? payload)
+        HotMigrationReplica replica, GameBuildResult game, string payload)
     {
-        if (payload is null)
-        {
-            return Error("handover");
-        }
-
         try
         {
             replica.ApplySnapshot(GameSnapshotSerializer.FromJson(payload));
@@ -166,9 +168,7 @@ public static class MigrationReplicaWorker
                 session.Tick();
             }
 
-            var done = game.World.Find("a") is IMutableGameItem item
-                ? item.GetProperty("Done") as int? ?? 0
-                : 0;
+            var done = (game.World.Find("a") as IMutableGameItem)?.GetProperty("Done") as int? ?? 0;
             return new Dictionary<string, object?>
             {
                 ["kind"] = "handover",
@@ -187,4 +187,20 @@ public static class MigrationReplicaWorker
 
     private static IReadOnlyDictionary<string, object?> Error(string kind) =>
         new Dictionary<string, object?> { ["kind"] = kind, ["status"] = "error" };
+
+    /// <summary>Ответ на дельту без отсутствия payload: null-дельта — ошибка протокола.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<HotMigrationReplica, GameSnapshotDelta,
+        IReadOnlyDictionary<string, object?>>> DeltaOutcomes =
+        new Dictionary<bool, Func<HotMigrationReplica, GameSnapshotDelta, IReadOnlyDictionary<string, object?>>>
+        {
+            [false] = (_, _) => Error("delta"),
+            [true] = ApplyDeltaCore,
+        };
+
+    /// <summary>Статус применения дельты в тексте ответа.</summary>
+    private static readonly IReadOnlyDictionary<bool, string> DeltaStatuses = new Dictionary<bool, string>
+    {
+        [true] = "applied",
+        [false] = "duplicate",
+    };
 }

@@ -66,11 +66,17 @@ public sealed class GameMetrics
         get
         {
             var ticks = Interlocked.Read(ref _lastActivityUtcTicks);
-            return ticks == 0
-                ? null
-                : new DateTimeOffset(ticks, TimeSpan.Zero);
+            return LastActivitySources[ticks == 0](ticks);
         }
     }
+
+    /// <summary>Нет активности — нет времени последней активности.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<long, DateTimeOffset?>> LastActivitySources =
+        new Dictionary<bool, Func<long, DateTimeOffset?>>
+        {
+            [true] = _ => null,
+            [false] = ticks => new DateTimeOffset(ticks, TimeSpan.Zero),
+        };
 
     public GameMetricsSnapshot Capture() =>
         new(
@@ -117,14 +123,12 @@ public sealed class GameMetrics
 
     internal void OnTick()
     {
-        var firstTick = Interlocked.Read(ref _firstTickUtcTicks);
-        if (firstTick == 0)
-        {
-            Interlocked.CompareExchange(
-                ref _firstTickUtcTicks,
-                DateTimeOffset.UtcNow.UtcTicks,
-                0);
-        }
+        // CompareExchange с нулевым ожиданием: запись времени первого тика
+        // происходит ровно один раз, поэтому guard-ветка не нужна.
+        Interlocked.CompareExchange(
+            ref _firstTickUtcTicks,
+            DateTimeOffset.UtcNow.UtcTicks,
+            0);
 
         Interlocked.Increment(ref _ticks);
         Touch();
@@ -134,15 +138,18 @@ public sealed class GameMetrics
     {
         var ticks = Interlocked.Read(ref _ticks);
         var firstTick = Interlocked.Read(ref _firstTickUtcTicks);
-        if (ticks == 0 || firstTick == 0)
-        {
-            return 0;
-        }
-
         var elapsedTicks = DateTimeOffset.UtcNow.UtcTicks - firstTick;
         var seconds = (double)elapsedTicks / TimeSpan.TicksPerSecond;
-        return seconds <= 0 ? 0 : ticks / seconds;
+        return TickRates[ticks == 0 || firstTick == 0 || seconds <= 0](ticks, seconds);
     }
+
+    /// <summary>Тики ещё не шли или время не измерить — скорость нулевая.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<long, double, double>> TickRates =
+        new Dictionary<bool, Func<long, double, double>>
+        {
+            [true] = (_, _) => 0,
+            [false] = (ticks, seconds) => ticks / seconds,
+        };
 
     private void Touch() =>
         Interlocked.Exchange(ref _lastActivityUtcTicks, DateTimeOffset.UtcNow.UtcTicks);
@@ -181,8 +188,6 @@ public sealed class GameMetricsRegistry
     public GameMetricsSnapshot? Find(string sessionId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
-        return _sessions.TryGetValue(sessionId, out var metrics)
-            ? metrics.Capture()
-            : null;
+        return _sessions.GetValueOrDefault(sessionId)?.Capture();
     }
 }

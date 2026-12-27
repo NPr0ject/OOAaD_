@@ -25,11 +25,8 @@ public sealed class StartGameCommand : ICommand
             return;
         }
 
-        if (_definition.Teams.Count == 0)
-        {
-            throw new CommandRejectedException(
-                $"Game '{_definition.Id}' cannot start without teams.");
-        }
+        Require.That(_definition.Teams.Count > 0, () => new CommandRejectedException(
+            $"Game '{_definition.Id}' cannot start without teams."));
 
         _state.Status = GameStatus.Running;
         _events.Publish(new GameEvent(

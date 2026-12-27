@@ -38,15 +38,11 @@ public sealed class MatchLifecycle : IMatchEndpoint, IDisposable
         foreach (var create in factories)
         {
             var inbox = new MatchInbox(create);
-            if (!_matches.TryAdd(inbox.Game.Definition.Id, inbox))
-            {
-                throw new ArgumentException("Duplicate match ID.", nameof(factories));
-            }
+            Require.That(_matches.TryAdd(inbox.Game.Definition.Id, inbox),
+                () => new ArgumentException("Duplicate match ID.", nameof(factories)));
         }
-        if (_matches.IsEmpty)
-        {
-            throw new ArgumentException("At least one match is required.", nameof(factories));
-        }
+        Require.That(!_matches.IsEmpty,
+            () => new ArgumentException("At least one match is required.", nameof(factories)));
 
         _server = new GameServer(new HashGameRouter(workers)) { Inboxes = _matches };
         _server.UseRestartFactory((_, _, id) => _matches[id].Build());
@@ -72,33 +68,29 @@ public sealed class MatchLifecycle : IMatchEndpoint, IDisposable
         lock (_lifecycle)
         {
             var profile = RequireProfile(profileId);
-            if (_closing != 0 || pair.RulesHash != profile.Hash || pair.First == pair.Second)
-            {
-                throw new InvalidOperationException("Lobby cannot start with this profile.");
-            }
+            Require.That(_closing == 0 && pair.RulesHash == profile.Hash && pair.First != pair.Second,
+                () => new InvalidOperationException("Lobby cannot start with this profile."));
             var id = $"lobby-{pair.Id}";
             while (_matches.TryGetValue(id, out var existing))
             {
                 if (existing.Players is not null)
                 {
-                    return existing.Players == pair ? id : throw new InvalidOperationException("Match ID in use.");
+                    Require.That(existing.Players == pair,
+                        () => new InvalidOperationException("Match ID in use."));
+                    return id;
                 }
+
                 // Имя файла демонстрации может совпасть с номером лобби.
                 id = "_" + id;
             }
             var inbox = new MatchInbox(events => create(id, events), pair, game =>
             {
-                if (game.Definition.Id != id || !MatchesProfile(game.Definition, profile))
-                {
-                    throw new InvalidOperationException("Prepared match does not match the lobby profile.");
-                }
-
+                Require.That(game.Definition.Id == id && MatchesProfile(game.Definition, profile),
+                    () => new InvalidOperationException("Prepared match does not match the lobby profile."));
                 beforeStart(game);
             }, control);
-            if (!_matches.TryAdd(id, inbox))
-            {
-                throw new InvalidOperationException("Invalid match ID.");
-            }
+            Require.That(_matches.TryAdd(id, inbox),
+                () => new InvalidOperationException("Invalid match ID."));
             try
             {
                 _server.Attach(inbox.Game);
@@ -127,9 +119,9 @@ public sealed class MatchLifecycle : IMatchEndpoint, IDisposable
         return comparable.Hash == profile.Hash && candidate.Teams.SequenceEqual(profile.Teams) &&
             profile.Capabilities.All(expected =>
                 capabilities.TryGetValue(expected.Key, out var actual) &&
-                (expected.ParameterNames is { } names
-                    ? actual.ParameterNames is { } actualNames && names.SequenceEqual(actualNames, StringComparer.Ordinal)
-                    : actual.ParameterNames is null));
+                (expected.ParameterNames is null) == (actual.ParameterNames is null) &&
+                (expected.ParameterNames is null ||
+                 expected.ParameterNames.SequenceEqual(actual.ParameterNames!, StringComparer.Ordinal)));
     }
 
     public bool CanAccess(string matchId, string accountId)
@@ -143,11 +135,16 @@ public sealed class MatchLifecycle : IMatchEndpoint, IDisposable
 
     public MatchReceipt? Submit(string matchId, MatchCommand command, string? accountId = null)
     {
-        if (!_server.Inboxes.TryGetValue(matchId, out var inbox))
-        {
-            return null;
-        }
+        var inbox = _server.Inboxes.GetValueOrDefault(matchId);
+        return inbox is null
+            ? null
+            : SubmitHeld(inbox, command, accountId);
+    }
 
+    // Закрытие сервера проверяется уже под замком матча: команда либо
+    // успевает встать в очередь, либо получает отказ.
+    private MatchReceipt? SubmitHeld(MatchInbox inbox, MatchCommand command, string? accountId)
+    {
         lock (inbox.Gate)
         {
             return Volatile.Read(ref _closing) != 0
@@ -191,10 +188,8 @@ public sealed class MatchLifecycle : IMatchEndpoint, IDisposable
     {
         lock (_lifecycle)
         {
-            if (Interlocked.Exchange(ref _closing, 1) == 0)
-            {
-                _server.SoftStop();
-            }
+            // Повторный Dispose не повторяет мягкий stop.
+            _ = Interlocked.Exchange(ref _closing, 1) != 0 || Flow.Once(_server.SoftStop);
         }
     }
 }

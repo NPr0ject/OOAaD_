@@ -35,12 +35,9 @@ public sealed class DispatchProxyAdapterFactory : IAdapterFactory
         ArgumentException.ThrowIfNullOrWhiteSpace(methodName);
         ArgumentNullException.ThrowIfNull(handler);
 
-        if (!contractType.IsInterface)
-        {
-            throw new ArgumentException(
-                $"Contract must be an interface, got '{contractType.FullName}'.",
-                nameof(contractType));
-        }
+        Require.That(contractType.IsInterface, () => new ArgumentException(
+            $"Contract must be an interface, got '{contractType.FullName}'.",
+            nameof(contractType)));
 
         _methodHandlers[(contractType.FullName!, methodName)] = handler;
     }
@@ -49,11 +46,8 @@ public sealed class DispatchProxyAdapterFactory : IAdapterFactory
     {
         ArgumentNullException.ThrowIfNull(item);
 
-        if (!typeof(T).IsInterface)
-        {
-            throw new NotSupportedException(
-                $"Adapter contract must be an interface, got '{typeof(T).FullName}'.");
-        }
+        Require.That(typeof(T).IsInterface, () => new NotSupportedException(
+            $"Adapter contract must be an interface, got '{typeof(T).FullName}'."));
 
         var proxy = DispatchProxy.Create<T, GameItemAdapterProxy>();
         ((GameItemAdapterProxy)(object)proxy).Initialize(

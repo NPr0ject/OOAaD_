@@ -26,16 +26,11 @@ internal sealed class AdapterPropertyDispatcher
     {
         ArgumentNullException.ThrowIfNull(method);
 
-        if (method.IsSpecialName &&
+        var isAccessor = method.IsSpecialName &&
             (method.Name.StartsWith("get_", StringComparison.Ordinal) ||
-             method.Name.StartsWith("set_", StringComparison.Ordinal)))
-        {
-            propertyName = method.Name[4..];
-            return true;
-        }
-
-        propertyName = string.Empty;
-        return false;
+             method.Name.StartsWith("set_", StringComparison.Ordinal));
+        propertyName = isAccessor ? method.Name[4..] : string.Empty;
+        return isAccessor;
     }
 
     public object? Invoke(
@@ -70,7 +65,7 @@ internal sealed class AdapterPropertyDispatcher
         string propertyName,
         object?[] args)
     {
-        var value = args is { Length: > 0 } ? args[0] : null;
+        var value = args.FirstOrDefault();
         WriteWithInheritance(item, contractType, propertyName, value);
     }
 

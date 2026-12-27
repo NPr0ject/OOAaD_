@@ -42,12 +42,19 @@ public sealed record RuleValue(RuleValueKind Kind, string? Reference = null, dou
     {
         RuleValueKind.Constant => Number.ToString(CultureInfo.InvariantCulture),
         RuleValueKind.Tick => "tick",
-        RuleValueKind.AliveCount => string.IsNullOrWhiteSpace(Reference)
-            ? "aliveCount"
-            : $"aliveCount({Reference})",
+        RuleValueKind.AliveCount =>
+            AliveCountDescriptions[string.IsNullOrWhiteSpace(Reference)](Reference!),
         RuleValueKind.ItemProperty => Reference ?? "property",
         _ => Kind.ToString()
     };
+
+    /// <summary>Счёт живых объектов: без типа — по всем объектам.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<string, string>> AliveCountDescriptions =
+        new Dictionary<bool, Func<string, string>>
+        {
+            [true] = _ => "aliveCount",
+            [false] = reference => $"aliveCount({reference})",
+        };
 }
 
 public enum RuleComparison
@@ -116,10 +123,9 @@ public static class RuleComposer
         ArgumentNullException.ThrowIfNull(spec);
         ArgumentException.ThrowIfNullOrWhiteSpace(spec.Name);
         ArgumentNullException.ThrowIfNull(spec.Conditions);
-        if (spec.Conditions.Count == 0)
-        {
-            throw new ArgumentException($"Rule '{spec.Name}' must declare at least one condition.", nameof(spec));
-        }
+        Require.That(
+            spec.Conditions.Count > 0,
+            () => new ArgumentException($"Rule '{spec.Name}' must declare at least one condition.", nameof(spec)));
 
         return new DelegateGameRule(spec.Name, context => Evaluate(spec, context));
     }
@@ -133,19 +139,20 @@ public static class RuleComposer
             .Select(condition => EvaluateComparison(condition, context))
             .ToArray();
 
+        // Deny-режим ждёт невыполнения всех условий: ожидание зависит от режима.
         var expected = spec.Mode == RuleSpecMode.Assert;
-        if (results.All(result => result == expected))
-        {
-            return;
-        }
 
-        var details = spec.Conditions
-            .Zip(results, (condition, ok) => $"{condition.Describe()} => {ok}")
-            .ToArray();
-        throw new CommandRejectedException(
-            spec.Message ??
-            $"Rule '{spec.Name}' ({spec.Mode}) failed: {string.Join("; ", details)}.");
+        // Счёт деталей отложен в фабрику исключения: пока все условия совпадают
+        // с ожиданием, описания условий не строятся.
+        Require.That(
+            results.All(result => result == expected),
+            () => new CommandRejectedException(
+                spec.Message ??
+                $"Rule '{spec.Name}' ({spec.Mode}) failed: {string.Join("; ", Details(spec, results))}."));
     }
+
+    private static IEnumerable<string> Details(RuleSpec spec, bool[] results) =>
+        spec.Conditions.Zip(results, (condition, ok) => $"{condition.Describe()} => {ok}");
 
     private static bool EvaluateComparison(RuleConditionSpec condition, GameRuleContext context)
     {
@@ -166,29 +173,35 @@ public static class RuleComposer
     };
 
     private static double CountAlive(GameRuleContext context, string? objectType) =>
-        string.IsNullOrWhiteSpace(objectType)
-            ? context.Objects.Alive().Count()
-            : context.Objects.Alive().Count(item =>
-                string.Equals(item.Type, objectType, StringComparison.OrdinalIgnoreCase));
+        context.Objects.Alive().Count(item =>
+            string.IsNullOrWhiteSpace(objectType) ||
+            string.Equals(item.Type, objectType, StringComparison.OrdinalIgnoreCase));
 
     private static double ReadProperty(GameRuleContext context, string? reference)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(reference);
 
         var (objectId, propertyName) = SplitReference(reference);
-        var item = objectId is null
-            ? TargetOfCommand(context)
-            : context.Objects.Find(objectId)
-                ?? throw new CommandRejectedException($"Rule target object '{objectId}' was not found.");
+        var item = RuleTargets[objectId is null](context, objectId);
 
-        if (!item.Properties.TryGetValue(propertyName, out var raw))
-        {
-            throw new CommandRejectedException(
-                $"Rule property '{propertyName}' is not defined on object '{item.Id}'.");
-        }
-
+        Require.That(
+            item.Properties.TryGetValue(propertyName, out var raw),
+            () => new CommandRejectedException(
+                $"Rule property '{propertyName}' is not defined on object '{item.Id}'."));
         return ToNumber(item, propertyName, raw);
     }
+
+    /// <summary>
+    /// Целевой объект свойства: без явного <c>objectId</c> — цель самой команды,
+    /// иначе объект по имени (и его отсутствие — отклонение).
+    /// </summary>
+    private static readonly IReadOnlyDictionary<bool, Func<GameRuleContext, string?, IGameItem>> RuleTargets =
+        new Dictionary<bool, Func<GameRuleContext, string?, IGameItem>>
+        {
+            [true] = (context, _) => TargetOfCommand(context),
+            [false] = (context, objectId) => context.Objects.Find(objectId!)
+                ?? throw new CommandRejectedException($"Rule target object '{objectId}' was not found."),
+        };
 
     private static IGameItem TargetOfCommand(GameRuleContext context)
     {
@@ -196,19 +209,33 @@ public static class RuleComposer
             ?? throw new CommandRejectedException(
                 "Rule without explicit objectId requires a command with a target object.");
 
-        var target = command.Arguments.TryGetValue("objectId", out var declared)
-            ? declared
-            : command.Arguments.Values.FirstOrDefault();
+        var target = TargetArguments[
+            command.Arguments.TryGetValue("objectId", out _)](command.Arguments);
         return context.RequireItem(target);
     }
+
+    /// <summary>Объявленный <c>objectId</c> приоритетнее первого аргумента команды.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<IReadOnlyDictionary<string, object?>, object?>> TargetArguments =
+        new Dictionary<bool, Func<IReadOnlyDictionary<string, object?>, object?>>
+        {
+            [true] = arguments => arguments["objectId"],
+            [false] = arguments => arguments.Values.FirstOrDefault(),
+        };
 
     private static (string? ObjectId, string PropertyName) SplitReference(string reference)
     {
         var separator = reference.IndexOf('.');
-        return separator > 0
-            ? (reference[..separator], reference[(separator + 1)..])
-            : (null, reference);
+        return ReferenceParts[separator > 0](reference, separator);
     }
+
+    /// <summary>«<c>objectId.Свойство</c>» либо просто «Свойство».</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<string, int, (string? ObjectId, string PropertyName)>> ReferenceParts =
+        new Dictionary<bool, Func<string, int, (string? ObjectId, string PropertyName)>>
+        {
+            [true] = (reference, separator) =>
+                (reference[..separator], reference[(separator + 1)..]),
+            [false] = (reference, _) => (null, reference),
+        };
 
     private static double ToNumber(IGameItem item, string propertyName, object? value) => value switch
     {

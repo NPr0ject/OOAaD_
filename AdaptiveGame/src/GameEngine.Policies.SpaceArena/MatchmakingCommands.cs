@@ -62,10 +62,8 @@ public sealed class DistributeTeamsCommand : ICommand
         _players = players ?? throw new ArgumentNullException(nameof(players));
         _teams = teams ?? throw new ArgumentNullException(nameof(teams));
 
-        if (_teams.Count == 0)
-        {
-            throw new ArgumentException("At least one team is required.", nameof(teams));
-        }
+        Require.That(_teams.Count > 0,
+            () => new ArgumentException("At least one team is required.", nameof(teams)));
     }
 
     public void Execute()

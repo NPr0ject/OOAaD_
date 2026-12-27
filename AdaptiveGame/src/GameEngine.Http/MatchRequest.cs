@@ -11,26 +11,24 @@ internal sealed record MatchRequest(string Key, string ObjectId, string Idempote
     public bool TryRead(out MatchCommand command)
     {
         command = new MatchCommand(Key, ObjectId, IdempotencyKey);
-        if (Arguments is not { } json)
+        if (Arguments is not { ValueKind: JsonValueKind.Object } json)
         {
-            return true;
-        }
-        if (json.ValueKind != JsonValueKind.Object)
-        {
-            return false;
+            // Отсутствие аргументов — валидная команда без аргументов; не-объект — ошибка разбора.
+            return Arguments is null;
         }
 
-        var values = new Dictionary<string, object?>(StringComparer.Ordinal);
-        foreach (var field in json.EnumerateObject())
-        {
-            var value = ReadValue(field.Value);
-            if (value is null || !values.TryAdd(field.Name, value))
+        var fields = json.EnumerateObject()
+            .Select(field => (Name: field.Name, Value: ReadValue(field.Value)))
+            .ToArray();
+        var valid = fields.All(pair => pair.Value is not null) &&
+                    fields.Select(pair => pair.Name).Distinct(StringComparer.Ordinal).Count() == fields.Length;
+        command = valid
+            ? command with
             {
-                return false;
+                Arguments = fields.ToDictionary(pair => pair.Name, pair => pair.Value, StringComparer.Ordinal)
             }
-        }
-        command = command with { Arguments = values };
-        return true;
+            : command;
+        return valid;
     }
 
     private static object? ReadValue(JsonElement value) => value.ValueKind switch
@@ -47,18 +45,26 @@ internal sealed record MatchRequest(string Key, string ObjectId, string Idempote
         double? x = null, y = null;
         foreach (var axis in value.EnumerateObject())
         {
-            if (axis.Value.ValueKind != JsonValueKind.Number ||
-                !axis.Value.TryGetDouble(out var n) || !double.IsFinite(n))
-            {
-                return null;
-            }
             switch (axis.Name)
             {
-                case "x" or "X" when x is null: x = n; break;
-                case "y" or "Y" when y is null: y = n; break;
-                default: return null;
+                case "x" or "X" when IsFiniteNumber(axis.Value, out var xNumber) && x is null:
+                    x = xNumber;
+                    break;
+                case "y" or "Y" when IsFiniteNumber(axis.Value, out var yNumber) && y is null:
+                    y = yNumber;
+                    break;
+                default:
+                    // Нечисловое значение, повторное имя оси или неизвестное имя — ошибка разбора.
+                    return null;
             }
         }
+
         return x.HasValue && y.HasValue ? new Vector2(x.Value, y.Value) : null;
+    }
+
+    private static bool IsFiniteNumber(JsonElement value, out double number)
+    {
+        number = default;
+        return value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out number) && double.IsFinite(number);
     }
 }

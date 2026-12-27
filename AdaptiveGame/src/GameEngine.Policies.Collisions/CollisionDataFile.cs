@@ -25,10 +25,8 @@ public static class CollisionDataFile
     public static IReadOnlyList<int[]> Load(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        if (!File.Exists(path))
-        {
-            throw new FileNotFoundException("Collision data file not found.", path);
-        }
+        Require.That(File.Exists(path),
+            () => new FileNotFoundException("Collision data file not found.", path));
 
         return File.ReadAllLines(path)
             .Where(line => !string.IsNullOrWhiteSpace(line))
@@ -54,11 +52,6 @@ public static class CollisionDataFile
         return parts.Select(part => int.Parse(part, CultureInfo.InvariantCulture)).ToArray();
     }
 
-    private static void RequireVectorLength(int count, Func<Exception> error)
-    {
-        if (count != 4)
-        {
-            throw error();
-        }
-    }
+    private static void RequireVectorLength(int count, Func<Exception> error) =>
+        Require.That(count == 4, error);
 }

@@ -1,3 +1,5 @@
+using GameEngine.Abstractions;
+
 namespace GameEngine.Dsl;
 
 /// <summary>Проверяет вызовы команд до создания фабрик и игрового scope.</summary>
@@ -35,13 +37,8 @@ internal static class DslCallValidator
         var entries = game.Capabilities.Where(c => c.PolicyTarget is null)
             .Select(c => commands[c.CommandName]).ToArray();
         var entryNames = entries.Select(command => command.Name).ToHashSet(StringComparer.Ordinal);
-        foreach (var root in entries.Concat(game.Commands))
+        foreach (var root in entries.Concat(game.Commands).Where(root => !complete.Contains(root.Name)))
         {
-            if (complete.Contains(root.Name))
-            {
-                continue;
-            }
-
             var reachable = entryNames.Contains(root.Name);
             Enter(root);
             while (path.TryPeek(out var frame))
@@ -63,30 +60,25 @@ internal static class DslCallValidator
                         $"{game.Name} ({target}): {string.Join(" -> ", chain)}. {reason}", call.Line);
                 }
 
-                if (reachable && denied?.Contains(call.Name) == true)
-                {
-                    throw Error($"League forbids command '{call.Name}'.");
-                }
+                Require.That(!(reachable && denied?.Contains(call.Name) == true),
+                    () => Error($"League forbids command '{call.Name}'."));
+                Require.That(!active.Contains(call.Name), () => Error("Recursive command cycle."));
 
                 if (!commands.TryGetValue(call.Name, out var callee))
                 {
                     throw Error($"Unknown command '{call.Name}'.");
                 }
 
-                if (active.Contains(call.Name))
-                {
-                    throw Error("Recursive command cycle.");
-                }
-
-                if (call.Arguments.FirstOrDefault() is DslIdentifier argument &&
-                    callee.Parameters.FirstOrDefault() is { } parameter &&
-                    firstArgumentType is { } actual &&
-                    objects.TryGetValue(actual, out var type) &&
-                    (objects.ContainsKey(parameter.TypeName) || interfaces.ContainsKey(parameter.TypeName)) &&
-                    actual != parameter.TypeName && !type.Implements.Contains(parameter.TypeName))
-                {
-                    throw Error($"Expected '{parameter.TypeName}', got '{actual}' for '{argument.Name}'.");
-                }
+                var argument = call.Arguments.FirstOrDefault() as DslIdentifier;
+                var parameter = callee.Parameters.FirstOrDefault();
+                Require.That(!(
+                        argument is not null &&
+                        parameter is not null &&
+                        firstArgumentType is { } actual &&
+                        objects.TryGetValue(actual, out var type) &&
+                        (objects.ContainsKey(parameter.TypeName) || interfaces.ContainsKey(parameter.TypeName)) &&
+                        actual != parameter.TypeName && !type.Implements.Contains(parameter.TypeName)),
+                    () => Error($"Expected '{parameter!.TypeName}', got '{firstArgumentType}' for '{argument?.Name}'."));
 
                 if (!complete.Contains(call.Name))
                 {

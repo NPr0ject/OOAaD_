@@ -29,10 +29,8 @@ public sealed class CheckCollisionAreaCommand : ICommand
         _destroyed = destroyed ?? throw new ArgumentNullException(nameof(destroyed));
         _item = item ?? throw new ArgumentNullException(nameof(item));
         _positionOf = positionOf ?? throw new ArgumentNullException(nameof(positionOf));
-        if (cellSize <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(cellSize), "Cell size must be positive.");
-        }
+        Require.That(cellSize > 0,
+            () => new ArgumentOutOfRangeException(nameof(cellSize), "Cell size must be positive."));
 
         _cellSize = cellSize;
     }
@@ -51,15 +49,11 @@ public sealed class CheckCollisionAreaCommand : ICommand
             ?? throw new InvalidOperationException(
                 $"Dependency '{key}' did not resolve to a list of nearby objects.");
 
-        foreach (var neighbor in neighbors)
+        foreach (var neighbor in neighbors.Where(neighbor =>
+            !ReferenceEquals(neighbor, _item) &&
+            !string.Equals(neighbor.Id, _item.Id, StringComparison.Ordinal) &&
+            !_destroyed.IsDestroyed(neighbor.Id)))
         {
-            if (ReferenceEquals(neighbor, _item) ||
-                string.Equals(neighbor.Id, _item.Id, StringComparison.Ordinal) ||
-                _destroyed.IsDestroyed(neighbor.Id))
-            {
-                continue;
-            }
-
             var check = _scope.Resolve("Collision.Check", _item, neighbor) as ICommand
                 ?? throw new InvalidOperationException(
                     "Dependency 'Collision.Check' did not resolve to ICommand.");

@@ -39,13 +39,9 @@ public sealed class DslReferenceAnalyzer : DiagnosticAnalyzer
     {
         var directive = (UsingDirectiveSyntax)context.Node;
         var target = AnalyzerGate.StripGlobalAlias(directive.Name?.ToString());
-        if (!AnalyzerGate.IsDslNamespace(target))
-        {
-            return;
-        }
-
         var namespaceName = AnalyzerGate.GetEnclosingNamespace(context.ContainingSymbol, directive);
-        if (!AnalyzerGate.StartsWithAny(namespaceName, AnalyzerGate.NoDslReferenceNamespacePrefixes) ||
+        if (!AnalyzerGate.IsDslNamespace(target) ||
+            !AnalyzerGate.StartsWithAny(namespaceName, AnalyzerGate.NoDslReferenceNamespacePrefixes) ||
             AnalyzerGate.IsTestNamespace(namespaceName))
         {
             return;

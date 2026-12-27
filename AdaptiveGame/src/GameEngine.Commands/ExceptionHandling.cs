@@ -31,54 +31,46 @@ public sealed class ExceptionHandler : IExceptionHandler
         ArgumentNullException.ThrowIfNull(command);
         ArgumentNullException.ThrowIfNull(exception);
 
-        if (attempt > MaxAttempts)
-        {
-            return ExceptionHandlingAction.Escalate;
-        }
-
-        var strategy = FindMostSpecific(exception.GetType()) ?? DefaultStrategy;
-        return strategy?.Decide(command, exception, attempt)
-            ?? ExceptionHandlingAction.Escalate;
+        return attempt > MaxAttempts
+            ? ExceptionHandlingAction.Escalate
+            : (FindMostSpecific(exception.GetType()) ?? DefaultStrategy)
+                ?.Decide(command, exception, attempt)
+                ?? ExceptionHandlingAction.Escalate;
     }
 
     /// <summary>
     /// Наиболее конкретный тип: минимальная дистанция по цепочке базовых типов;
-    /// при равной дистанции побеждает ранее зарегистрированная стратегия.
+    /// при равной дистанции побеждает ранее зарегистрированная стратегия
+    /// (OrderBy устойчив к равным ключам).
     /// </summary>
     private IExceptionHandlingStrategy? FindMostSpecific(Type exceptionType)
     {
-        IExceptionHandlingStrategy? best = null;
-        var bestDistance = int.MaxValue;
-
-        foreach (var binding in _bindings)
-        {
-            var distance = DistanceTo(exceptionType, binding.ExceptionType);
-            if (distance >= 0 && distance < bestDistance)
-            {
-                bestDistance = distance;
-                best = binding.Strategy;
-            }
-        }
-
-        return best;
+        return _bindings
+            .Select(binding => (Binding: binding, Distance: DistanceTo(exceptionType, binding.ExceptionType)))
+            .Where(pair => pair.Distance >= 0)
+            .OrderBy(pair => pair.Distance)
+            .Select(pair => pair.Binding.Strategy)
+            .FirstOrDefault();
     }
 
     private static int DistanceTo(Type from, Type to)
     {
         var current = from;
-        var distance = 0;
+        return Chain(current)
+            .Select((type, distance) => (Type: type, Distance: distance))
+            .Where(pair => pair.Type == to)
+            .Select(pair => (int?)pair.Distance)
+            .FirstOrDefault() ?? -1;
+    }
+
+    private static IEnumerable<Type> Chain(Type from)
+    {
+        var current = from;
         while (current is not null)
         {
-            if (current == to)
-            {
-                return distance;
-            }
-
+            yield return current;
             current = current.BaseType;
-            distance++;
         }
-
-        return -1;
     }
 
     private sealed record ExceptionStrategyBinding(Type ExceptionType, IExceptionHandlingStrategy Strategy);
@@ -96,13 +88,9 @@ public sealed class RetryStrategy(int maxAttempts, IExceptionHandlingStrategy? f
         ArgumentNullException.ThrowIfNull(command);
         ArgumentNullException.ThrowIfNull(exception);
 
-        if (attempt < maxAttempts)
-        {
-            return ExceptionHandlingAction.Retry;
-        }
-
-        return fallback?.Decide(command, exception, attempt)
-            ?? ExceptionHandlingAction.Escalate;
+        return attempt < maxAttempts
+            ? ExceptionHandlingAction.Retry
+            : fallback?.Decide(command, exception, attempt) ?? ExceptionHandlingAction.Escalate;
     }
 }
 

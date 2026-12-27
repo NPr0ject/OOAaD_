@@ -41,11 +41,8 @@ public sealed class Scope : IScope, IRawScope
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
 
-        if (!RegistrationExists(key))
-        {
-            throw new InvalidOperationException(
-                $"Dependency '{key}' is not registered in scope '{Id}' or its parents.");
-        }
+        Require.That(RegistrationExists(key), () => new InvalidOperationException(
+            $"Dependency '{key}' is not registered in scope '{Id}' or its parents."));
 
         // Явная проверка наличия ключа выше нужна, чтобы отсутствие регистрации
         // не подменяло прикладное исключение из тела фабрики: контейнер сообщает

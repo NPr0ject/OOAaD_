@@ -26,12 +26,10 @@ public sealed class DslCompiler
         var tokens = new DslLexer(source).Tokenize();
         var game = new DslParser(tokens).Parse();
         EnsureUnique(game.Capabilities.Select(c => c.Key), "capability", line: 0);
-        var fingerprintInput = source;
-        if (league is not null)
-        {
-            game = league.Apply(game);
-            fingerprintInput = league.FingerprintInput + "\n" + source;
-        }
+        var fingerprintInput = league is null
+            ? source
+            : league.FingerprintInput + "\n" + source;
+        game = league?.Apply(game) ?? game;
 
         Validate(game, league);
         var behaviorFingerprint = Convert.ToHexString(
@@ -82,45 +80,43 @@ public sealed class DslCompiler
         {
             foreach (var interfaceName in @object.Implements)
             {
-                RequireDeclaration(interfaces, interfaceName, @object.Line,
-                    () => $"Object '{@object.Name}' implements unknown interface '{interfaceName}'.");
+                interfaces.ValueOr(interfaceName, () => new DslValidationException(
+                    $"Object '{@object.Name}' implements unknown interface '{interfaceName}'.", @object.Line));
             }
         }
 
         foreach (var initial in game.InitialObjects)
         {
-            RequireDeclaration(objects, initial.TypeName, initial.Line,
-                () => $"Initial object '{initial.Id}' has unknown type '{initial.TypeName}'.");
+            objects.ValueOr(initial.TypeName, () => new DslValidationException(
+                $"Initial object '{initial.Id}' has unknown type '{initial.TypeName}'.", initial.Line));
         }
 
         foreach (var capability in game.Capabilities)
         {
             if (capability.PolicyTarget is { } target)
             {
-                RequireDeclaration(objects, target, capability.Line,
-                    () => $"Unknown policy target '{target}'.");
+                objects.ValueOr(target, () => new DslValidationException(
+                    $"Unknown policy target '{target}'.", capability.Line));
 
                 continue;
             }
 
-            var command = RequireDeclaration(commands, capability.CommandName, capability.Line,
-                () => $"Capability '{capability.Key}' references unknown command '{capability.CommandName}'.");
+            var command = commands.ValueOr(capability.CommandName, () => new DslValidationException(
+                $"Capability '{capability.Key}' references unknown command '{capability.CommandName}'.",
+                capability.Line));
 
-            if (command.Parameters.Count == 0 ||
-                IsScalarType(command.Parameters[0].TypeName))
-            {
-                throw new DslValidationException(
+            Require.That(
+                command.Parameters.Count != 0 && !IsScalarType(command.Parameters[0].TypeName),
+                () => new DslValidationException(
                     $"Capability '{capability.Key}' must target a command whose first parameter is an object or interface.",
-                    capability.Line);
-            }
+                    capability.Line));
 
-            if (!objects.ContainsKey(command.Parameters[0].TypeName) &&
-                !interfaces.ContainsKey(command.Parameters[0].TypeName))
-            {
-                throw new DslValidationException(
+            Require.That(
+                objects.ContainsKey(command.Parameters[0].TypeName) ||
+                interfaces.ContainsKey(command.Parameters[0].TypeName),
+                () => new DslValidationException(
                     $"Capability '{capability.Key}' targets unknown type '{command.Parameters[0].TypeName}'.",
-                    capability.Line);
-            }
+                    capability.Line));
         }
 
         DslCallValidator.Validate(game, commands, objects, interfaces, league?.Denied);
@@ -131,26 +127,22 @@ public sealed class DslCompiler
             var parameters = command.Parameters
                 .ToDictionary(p => p.Name, p => p.TypeName, StringComparer.Ordinal);
 
-            foreach (var assignment in Flatten(command.Body).OfType<DslAssignmentStatement>())
+            var propertyAssignments = Flatten(command.Body)
+                .OfType<DslAssignmentStatement>()
+                .Select(assignment => (Assignment: assignment, Member: assignment.Target as DslMemberAccess))
+                .Where(entry => entry.Member?.Target is DslIdentifier root &&
+                       parameters.TryGetValue(root.Name, out var typeName) &&
+                       !IsScalarType(typeName))
+                .Select(entry => (
+                    Line: entry.Assignment.Line,
+                    Member: entry.Member!.Member,
+                    TypeName: parameters[((DslIdentifier)entry.Member!.Target!).Name]));
+
+            foreach (var (line, member, typeName) in propertyAssignments)
             {
-                if (assignment.Target is not DslMemberAccess memberAccess ||
-                    memberAccess.Target is not DslIdentifier root)
-                {
-                    continue;
-                }
-
-                if (!parameters.TryGetValue(root.Name, out var typeName) ||
-                    IsScalarType(typeName))
-                {
-                    continue;
-                }
-
-                if (!HasProperty(typeName, memberAccess.Member, objects, interfaces))
-                {
-                    throw new DslValidationException(
-                        $"Type '{typeName}' has no property '{memberAccess.Member}'.",
-                        assignment.Line);
-                }
+                Require.That(HasProperty(typeName, member, objects, interfaces),
+                    () => new DslValidationException(
+                        $"Type '{typeName}' has no property '{member}'.", line));
             }
         }
     }
@@ -211,11 +203,10 @@ public sealed class DslCompiler
             .Select(group =>
             {
                 var first = group.First();
-                if (group.Any(c => !c.ParameterNames!.SequenceEqual(first.ParameterNames!)))
-                {
-                    throw new DslValidationException($"Override '{group.Key}' must preserve parameter names.");
-                }
-
+                Require.That(
+                    !group.Any(c => !c.ParameterNames!.SequenceEqual(first.ParameterNames!)),
+                    () => new DslValidationException(
+                        $"Override '{group.Key}' must preserve parameter names."));
                 return first;
             }).ToArray();
 
@@ -253,8 +244,8 @@ public sealed class DslCompiler
                     new CapabilityDefinition(capability.Key, ParameterNames: ObjectPolicy.TargetParameters),
                     registrations =>
                     {
-                        var bind = RequireDeclaration(_policies, capability.CommandName, capability.Line,
-                            () => $"Unknown policy '{capability.CommandName}' for '{target}'.");
+                        var bind = _policies.ValueOr(capability.CommandName, () => new DslValidationException(
+                            $"Unknown policy '{capability.CommandName}' for '{target}'.", capability.Line));
                         try
                         {
                             var policy = new ObjectPolicy(bind(objectTypesByName[target]));
@@ -348,11 +339,8 @@ public sealed class DslCompiler
     {
         if (property.DefaultValue is DslCallExpression { Name: "turns" } call)
         {
-            if (property.TypeName != "Angle")
-            {
-                throw new DslValidationException($"Property '{property.Name}' requires type Angle for turns().", property.Line);
-            }
-
+            Require.That(property.TypeName == "Angle", () => new DslValidationException(
+                $"Property '{property.Name}' requires type Angle for turns().", property.Line));
             return new PropertyDefinition(property.Name, ParseTurns(call));
         }
 
@@ -379,16 +367,17 @@ public sealed class DslCompiler
 
     private static Angle ParseTurns(DslCallExpression call)
     {
-        if (call.Arguments.Count != 2 ||
-            EvaluateConstant(call.Arguments[0]) is not double numerator ||
-            EvaluateConstant(call.Arguments[1]) is not double denominator ||
-            numerator is <= int.MinValue or > int.MaxValue || numerator != Math.Truncate(numerator) ||
-            denominator is < 1 or > int.MaxValue || denominator != Math.Truncate(denominator))
-        {
-            throw new DslValidationException("Expected turns(integer, positive integer).", call.Line);
-        }
+        double? numerator = EvaluateConstant(call.Arguments.ElementAtOrDefault(0)) as double?;
+        double? denominator = EvaluateConstant(call.Arguments.ElementAtOrDefault(1)) as double?;
+        Require.That(
+            numerator is not null && denominator is not null &&
+            numerator >= int.MinValue && numerator <= int.MaxValue &&
+            numerator == Math.Truncate(numerator.GetValueOrDefault()) &&
+            denominator >= 1 && denominator <= int.MaxValue &&
+            denominator == Math.Truncate(denominator.GetValueOrDefault()),
+            () => new DslValidationException("Expected turns(integer, positive integer).", call.Line));
 
-        return new Angle((int)numerator, (int)denominator);
+        return new Angle((int)numerator.GetValueOrDefault(), (int)denominator.GetValueOrDefault());
     }
 
     private static double ToConstantNumber(object? value) =>
@@ -400,26 +389,14 @@ public sealed class DslCompiler
     private static bool IsScalarType(string typeName) =>
         typeName is "Number" or "Boolean" or "String" or "Vector2";
 
-    private static T RequireDeclaration<T>(
-        IReadOnlyDictionary<string, T> declarations, string name, int line, Func<string> error)
-    {
-        if (!declarations.TryGetValue(name, out var declaration))
-        {
-            throw new DslValidationException(error(), line);
-        }
-
-        return declaration;
-    }
-
     private static void EnsureUnique(IEnumerable<string> names, string kind, int line)
     {
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var name in names)
-        {
-            if (!seen.Add(name))
-            {
-                throw new DslValidationException($"Duplicate {kind} '{name}'.", line);
-            }
-        }
+        var duplicate = names
+            .GroupBy(name => name, StringComparer.Ordinal)
+            .Where(group => group.Skip(1).Any())
+            .Select(group => group.Key)
+            .FirstOrDefault();
+        Require.That(duplicate is null, () => new DslValidationException(
+            $"Duplicate {kind} '{duplicate}'.", line));
     }
 }

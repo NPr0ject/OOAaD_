@@ -31,15 +31,10 @@ public sealed class CollisionDataGenerator
         _firstShape = firstShape ?? throw new ArgumentNullException(nameof(firstShape));
         _secondShape = secondShape ?? throw new ArgumentNullException(nameof(secondShape));
         _random = random ?? throw new ArgumentNullException(nameof(random));
-        if (dataSize <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(dataSize), "Data size must be positive.");
-        }
-
-        if (fieldSize <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(fieldSize), "Field size must be positive.");
-        }
+        Require.That(dataSize > 0,
+            () => new ArgumentOutOfRangeException(nameof(dataSize), "Data size must be positive."));
+        Require.That(fieldSize > 0,
+            () => new ArgumentOutOfRangeException(nameof(fieldSize), "Field size must be positive."));
 
         _dataSize = dataSize;
         _fieldSize = fieldSize;
@@ -62,17 +57,13 @@ public sealed class CollisionDataGenerator
             var shifted = new Polygon(first.Vertices.Select(vertex => vertex + offset));
 
             var intersections = CollisionChecker.FindIntersections(shifted, second, velocity);
-            if (intersections.Count > 0)
+            vectors.AddRange(intersections.Take(1).Select(point => new[]
             {
-                var point = intersections[0];
-                vectors.Add(new[]
-                {
-                    (int)point.X,
-                    (int)point.Y,
-                    (int)velocity.X,
-                    (int)velocity.Y
-                });
-            }
+                (int)point.X,
+                (int)point.Y,
+                (int)velocity.X,
+                (int)velocity.Y
+            }));
 
             tries++;
         }
@@ -93,10 +84,14 @@ public sealed class CollisionDataGenerator
     /// <c>Collision.<first>.<second></c> в порядке сортировки имён,
     /// поэтому пара даёт один и тот же ключ независимо от порядка обхода.
     /// </summary>
-    public static string KeyFor(string firstType, string secondType) =>
-        string.CompareOrdinal(firstType, secondType) <= 0
-            ? $"Collision.{firstType}.{secondType}"
-            : $"Collision.{secondType}.{firstType}";
+    public static string KeyFor(string firstType, string secondType)
+    {
+        // Сортировка пары по порядку кодов даёт тот же порядок, что и
+        // сравнение CompareOrdinal <= 0, без ветвления.
+        var types = new[] { firstType, secondType };
+        Array.Sort(types, StringComparer.Ordinal);
+        return $"Collision.{types[0]}.{types[1]}";
+    }
 
     /// <summary>Канонический дайджест набора векторов — для сопоставления данных.</summary>
     public static string Digest(IEnumerable<int[]> vectors)

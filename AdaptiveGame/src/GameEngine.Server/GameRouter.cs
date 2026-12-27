@@ -22,11 +22,8 @@ public sealed class HashGameRouter : IGameRouter
 {
     public HashGameRouter(int workerCount)
     {
-        if (workerCount <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(workerCount), "Worker count must be positive.");
-        }
-
+        Require.That(workerCount > 0,
+            () => new ArgumentOutOfRangeException(nameof(workerCount), "Worker count must be positive."));
         WorkerCount = workerCount;
     }
 

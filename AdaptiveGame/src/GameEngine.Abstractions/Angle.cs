@@ -20,21 +20,15 @@ public readonly struct Angle : IEquatable<Angle>
             throw new ArgumentException("Angle denominator cannot be zero.", nameof(denominator));
         }
 
-        if (denominator < 0)
-        {
-            numerator = -numerator;
-            denominator = -denominator;
-        }
+        // Знак знаменателя переносится на числитель: Math.Sign — это ±1 (ноль исключён выше).
+        var sign = Math.Sign(denominator);
+        numerator *= sign;
+        denominator *= sign;
 
+        // Деление на gcd == 1 — тождественная операция, поэтому ветвление не нужно.
         var gcd = Gcd(Math.Abs(numerator), denominator);
-        if (gcd > 1)
-        {
-            numerator /= gcd;
-            denominator /= gcd;
-        }
-
-        _numerator = numerator;
-        _denominator = denominator;
+        _numerator = numerator / gcd;
+        _denominator = denominator / gcd;
     }
 
     /// <summary>Числитель k, уже сокращённый.</summary>

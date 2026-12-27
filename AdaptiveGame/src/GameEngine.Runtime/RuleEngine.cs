@@ -46,15 +46,20 @@ public sealed class RuleEngine
         ArgumentNullException.ThrowIfNull(rule);
         lock (_sync)
         {
-            if (_rules.Any(existing =>
-                    string.Equals(existing.Name, rule.Name, StringComparison.Ordinal)))
-            {
-                return false;
-            }
-
-            _rules.Add(rule);
-            return true;
+            // Проверка имени и вставка — под одним замком: && вычисляется слева
+            // направо, поэтому правило добавляется только при уникальном имени.
+            return IsUniqueName(rule) && AddNewRule(rule);
         }
+    }
+
+    private bool IsUniqueName(IGameRule rule) =>
+        !_rules.Any(existing =>
+            string.Equals(existing.Name, rule.Name, StringComparison.Ordinal));
+
+    private bool AddNewRule(IGameRule rule)
+    {
+        _rules.Add(rule);
+        return true;
     }
 
     public void Apply(GameRuleContext context)

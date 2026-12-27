@@ -19,12 +19,9 @@ public class GameItem : IMutableGameItem
         _properties = new Dictionary<string, object?>(
             comparer ?? StringComparer.OrdinalIgnoreCase);
 
-        if (properties is not null)
+        foreach (var property in properties ?? Array.Empty<KeyValuePair<string, object?>>())
         {
-            foreach (var property in properties)
-            {
-                _properties[property.Key] = property.Value;
-            }
+            _properties[property.Key] = property.Value;
         }
     }
 
@@ -43,10 +40,8 @@ public class GameItem : IMutableGameItem
     public object? GetProperty(string propertyName)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(propertyName);
-        return _properties.TryGetValue(propertyName, out var value)
-            ? value
-            : throw new KeyNotFoundException(
-                $"Property '{propertyName}' is not defined for game item '{Id}' of type '{Type}'.");
+        return _properties.ValueOr(propertyName, () => new KeyNotFoundException(
+            $"Property '{propertyName}' is not defined for game item '{Id}' of type '{Type}'."));
     }
 
     public T? GetProperty<T>(string propertyName)

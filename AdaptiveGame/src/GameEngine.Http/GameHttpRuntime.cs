@@ -130,75 +130,48 @@ public sealed class GameHttpRuntime
     }
 
     public static IReadOnlyDictionary<string, object?> FromArguments(
-        IReadOnlyDictionary<string, JsonElement>? arguments)
-    {
-        if (arguments is null || arguments.Count == 0)
-        {
-            return new Dictionary<string, object?>(StringComparer.Ordinal);
-        }
-
-        return arguments.ToDictionary(
+        IReadOnlyDictionary<string, JsonElement>? arguments) =>
+        arguments?.ToDictionary(
             pair => pair.Key,
             pair => FromJson(pair.Value),
-            StringComparer.Ordinal);
-    }
+            StringComparer.Ordinal) ?? new Dictionary<string, object?>(StringComparer.Ordinal);
 
-    public static object? FromJson(JsonElement value)
+    public static object? FromJson(JsonElement value) => value.ValueKind switch
     {
-        switch (value.ValueKind)
-        {
-            case JsonValueKind.Null:
-            case JsonValueKind.Undefined:
-                return null;
-            case JsonValueKind.String:
-                return value.GetString();
-            case JsonValueKind.Number when value.TryGetInt32(out var integer):
-                return integer;
-            case JsonValueKind.Number when value.TryGetInt64(out var longInteger):
-                return longInteger;
-            case JsonValueKind.Number:
-                return value.GetDouble();
-            case JsonValueKind.True:
-                return true;
-            case JsonValueKind.False:
-                return false;
-            case JsonValueKind.Object when
-                TryGetProperty(value, "x", out var x) &&
-                TryGetProperty(value, "y", out var y):
-                return new Vector2(
-                    x.ValueKind == JsonValueKind.Number ? x.GetDouble() : 0,
-                    y.ValueKind == JsonValueKind.Number ? y.GetDouble() : 0);
-            case JsonValueKind.Object:
-                return value.EnumerateObject().ToDictionary(
-                    property => property.Name,
-                    property => FromJson(property.Value),
-                    StringComparer.OrdinalIgnoreCase);
-            case JsonValueKind.Array:
-                return value.EnumerateArray()
-                    .Select(FromJson)
-                    .ToArray();
-            default:
-                return value.ToString();
-        }
-    }
+        JsonValueKind.Null or JsonValueKind.Undefined => null,
+        JsonValueKind.String => value.GetString(),
+        JsonValueKind.Number when value.TryGetInt32(out var integer) => integer,
+        JsonValueKind.Number when value.TryGetInt64(out var longInteger) => longInteger,
+        JsonValueKind.Number => value.GetDouble(),
+        JsonValueKind.True => true,
+        JsonValueKind.False => false,
+        JsonValueKind.Object when TryGetProperty(value, "x", out var x) &&
+                                  TryGetProperty(value, "y", out var y) =>
+            new Vector2(Coordinate(x), Coordinate(y)),
+        JsonValueKind.Object => value.EnumerateObject().ToDictionary(
+            property => property.Name,
+            property => FromJson(property.Value),
+            StringComparer.OrdinalIgnoreCase),
+        JsonValueKind.Array => value.EnumerateArray()
+            .Select(FromJson)
+            .ToArray(),
+        _ => value.ToString(),
+    };
 
-    private static bool TryGetProperty(JsonElement value, string name, out JsonElement result)
+    /// <summary>Координата вектора: число или ноль, когда поле не число.</summary>
+    private static double Coordinate(JsonElement value) =>
+        value.ValueKind == JsonValueKind.Number ? value.GetDouble() : 0;
+
+    private static bool TryGetProperty(JsonElement value, string name, out JsonElement result) =>
+        value.TryGetProperty(name, out result) ||
+        TryGetPropertyByOrdinalIgnoreCase(value, name, out result);
+
+    private static bool TryGetPropertyByOrdinalIgnoreCase(JsonElement value, string name, out JsonElement result)
     {
-        if (value.TryGetProperty(name, out result))
-        {
-            return true;
-        }
-
-        foreach (var property in value.EnumerateObject())
-        {
-            if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
-            {
-                result = property.Value;
-                return true;
-            }
-        }
-
-        result = default;
-        return false;
+        // Точное совпадение не нашлось: ищем свойство без учёта регистра.
+        var match = value.EnumerateObject().FirstOrDefault(property =>
+            string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase));
+        result = match.Value;
+        return match.Name is not null;
     }
 }

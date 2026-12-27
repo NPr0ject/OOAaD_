@@ -58,17 +58,12 @@ public sealed class StaticGameIoCUsageAnalyzer : DiagnosticAnalyzer
             (model, name) => model.GetSymbolInfo(name).Symbol is INamedTypeSymbol type && IsGameIoSymbol(type));
     }
 
-    private static bool ImportsGameIoC(SemanticModel model, UsingDirectiveSyntax directive)
-    {
-        if (directive.Name is not { } name)
-        {
-            return false;
-        }
-
-        return model.GetSymbolInfo(name).Symbol is INamedTypeSymbol type
+    private static bool ImportsGameIoC(SemanticModel model, UsingDirectiveSyntax directive) =>
+        directive.Name is { } name &&
+        (model.GetSymbolInfo(name).Symbol is INamedTypeSymbol type
             ? IsGameIoSymbol(type)
-            : string.Equals(AnalyzerGate.StripGlobalAlias(name.ToString()), GameIoCTypeName, StringComparison.Ordinal);
-    }
+            : string.Equals(
+                AnalyzerGate.StripGlobalAlias(name.ToString()), GameIoCTypeName, StringComparison.Ordinal));
 
     private static bool AccessesGameIoC(SemanticModel model, MemberAccessExpressionSyntax access)
     {

@@ -43,30 +43,23 @@ internal static class AnalyzerGate
     {
         // Для using-директив внутри namespace ContainingSymbol — сам символ namespace.
         var ns = containingSymbol as INamespaceSymbol ?? containingSymbol?.ContainingNamespace;
-        if (ns is not null && !ns.IsGlobalNamespace)
+        if (ns is { IsGlobalNamespace: false } engineNamespace)
         {
-            return ns.ToDisplayString();
+            return engineNamespace.ToDisplayString();
         }
 
-        var declaration = node.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().FirstOrDefault();
-        if (declaration is not null)
-        {
-            return GetFullNamespaceName(declaration);
-        }
-
-        // using-директивы обычно стоят выше file-scoped namespace: если в файле
-        // ровно одно объявление namespace, считаем его namespace'ом всего файла.
-        if (node.SyntaxTree.GetRoot() is CompilationUnitSyntax root)
-        {
-            var declarations = root.DescendantNodes().OfType<BaseNamespaceDeclarationSyntax>().ToList();
-            if (declarations.Count == 1)
-            {
-                return GetFullNamespaceName(declarations[0]);
-            }
-        }
-
-        return string.Empty;
+        return node.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().FirstOrDefault() is { } declaration
+            ? GetFullNamespaceName(declaration)
+            : GetFileNamespace(node.SyntaxTree);
     }
+
+    // using-директивы обычно стоят выше file-scoped namespace: если в файле
+    // ровно одно объявление namespace, считаем его namespace'ом всего файла.
+    private static string GetFileNamespace(SyntaxTree tree) =>
+        tree.GetRoot() is CompilationUnitSyntax root &&
+        root.DescendantNodes().OfType<BaseNamespaceDeclarationSyntax>().ToList() is { Count: 1 } declarations
+            ? GetFullNamespaceName(declarations[0])
+            : string.Empty;
 
     /// <summary>Namespace начинается с одного из префиксов (по границе сегмента).</summary>
     internal static bool StartsWithAny(string ns, string[] prefixes)

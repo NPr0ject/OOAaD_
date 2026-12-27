@@ -33,10 +33,9 @@ public sealed class CommandQueue
 
     public CommandQueue(int maxSize = 1024)
     {
-        if (maxSize <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(maxSize), "Queue size must be positive.");
-        }
+        Require.That(
+            maxSize > 0,
+            () => new ArgumentOutOfRangeException(nameof(maxSize), "Queue size must be positive."));
 
         _maxSize = maxSize;
         _knownKeysCapacity = maxSize * KnownKeysCapacityFactor;
@@ -76,32 +75,53 @@ public sealed class CommandQueue
         ArgumentException.ThrowIfNullOrWhiteSpace(commandKey);
         ArgumentNullException.ThrowIfNull(arguments);
 
-        var key = string.IsNullOrWhiteSpace(idempotencyKey)
-            ? ComputeIdempotencyKey(scopeId, commandKey, arguments)
-            : idempotencyKey;
+        // Явный ключ приоритетнее вычисленного: Where оставляет только
+        // непустые кандидаты, а DefaultIfEmpty вычисляет ключ по аргументам
+        // лениво — только когда явного ключа нет.
+        var key = new[] { idempotencyKey }
+            .Where(candidate => !string.IsNullOrWhiteSpace(candidate))
+            .DefaultIfEmpty()
+            .Single() ?? ComputeIdempotencyKey(scopeId, commandKey, arguments);
 
         lock (_sync)
         {
-            if (_knownKeys.Contains(key))
-            {
-                return EnqueueResult.Rejected(
-                    EnqueueStatus.RejectedDuplicate,
-                    $"Command with idempotency key '{key}' was already accepted.");
-            }
-
-            if (_queue.Count >= _maxSize)
-            {
-                return EnqueueResult.Rejected(
-                    EnqueueStatus.RejectedQueueFull,
-                    $"Command queue is full ({_maxSize}).");
-            }
-
-            var sequence = ++_nextSequence;
-            var envelope = new CommandEnvelope(sequence, scopeId, commandKey, arguments, key);
-            _queue.Enqueue(envelope);
-            RememberKey(key);
-            return EnqueueResult.Ok(envelope);
+            return DuplicateRejections[_knownKeys.Contains(key)](key)
+                ?? CapacityRejections[_queue.Count >= _maxSize](this)
+                ?? Accept(scopeId, commandKey, arguments, key);
         }
+    }
+
+    /// <summary>Дубликат ключа — отказ в приёме, ключи не расходуются.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<string, EnqueueResult?>> DuplicateRejections =
+        new Dictionary<bool, Func<string, EnqueueResult?>>
+        {
+            [true] = key => EnqueueResult.Rejected(
+                EnqueueStatus.RejectedDuplicate,
+                $"Command with idempotency key '{key}' was already accepted."),
+            [false] = _ => null,
+        };
+
+    /// <summary>Переполненная очередь — отказ в приёме.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<CommandQueue, EnqueueResult?>> CapacityRejections =
+        new Dictionary<bool, Func<CommandQueue, EnqueueResult?>>
+        {
+            [true] = queue => EnqueueResult.Rejected(
+                EnqueueStatus.RejectedQueueFull,
+                $"Command queue is full ({queue._maxSize})."),
+            [false] = _ => null,
+        };
+
+    private EnqueueResult Accept(
+        string scopeId,
+        string commandKey,
+        IReadOnlyDictionary<string, object?> arguments,
+        string key)
+    {
+        var sequence = ++_nextSequence;
+        var envelope = new CommandEnvelope(sequence, scopeId, commandKey, arguments, key);
+        _queue.Enqueue(envelope);
+        RememberKey(key);
+        return EnqueueResult.Ok(envelope);
     }
 
     public bool TryDequeue(out CommandEnvelope envelope)
@@ -144,11 +164,10 @@ public sealed class CommandQueue
         ArgumentNullException.ThrowIfNull(envelopes);
         var ordered = OrderAndCheckCapacity(envelopes, "Snapshot queue");
 
-        if (ordered.Any(envelope => envelope.Sequence <= minimumSequence))
-        {
-            throw new InvalidOperationException(
-                $"Snapshot queue contains a command with sequence <= {minimumSequence}.");
-        }
+        Require.That(
+            ordered.All(envelope => envelope.Sequence > minimumSequence),
+            () => new InvalidOperationException(
+                $"Snapshot queue contains a command with sequence <= {minimumSequence}."));
 
         lock (_sync)
         {
@@ -159,11 +178,10 @@ public sealed class CommandQueue
             var pendingKeys = new HashSet<string>(StringComparer.Ordinal);
             foreach (var envelope in ordered)
             {
-                if (!pendingKeys.Add(envelope.IdempotencyKey))
-                {
-                    throw new InvalidOperationException(
-                        $"Snapshot queue contains duplicate idempotency key '{envelope.IdempotencyKey}'.");
-                }
+                Require.That(
+                    pendingKeys.Add(envelope.IdempotencyKey),
+                    () => new InvalidOperationException(
+                        $"Snapshot queue contains duplicate idempotency key '{envelope.IdempotencyKey}'."));
 
                 RememberKey(envelope.IdempotencyKey);
                 _queue.Enqueue(envelope);
@@ -199,21 +217,21 @@ public sealed class CommandQueue
                 _queue.Enqueue(envelope);
             }
 
-            _nextSequence = ordered.Length == 0
-                ? Math.Max(0, lastEnqueuedSequence)
-                : Math.Max(lastEnqueuedSequence, ordered[^1].Sequence);
+            // Пустой восстановленный список: нумерация продолжается с последнего
+            // sequence мира; Max по DefaultIfEmpty даёт то же значение.
+            _nextSequence = Math.Max(
+                lastEnqueuedSequence,
+                ordered.Select(envelope => envelope.Sequence).DefaultIfEmpty(0).Max());
         }
     }
 
     private CommandEnvelope[] OrderAndCheckCapacity(IEnumerable<CommandEnvelope> commands, string source)
     {
         var ordered = commands.OrderBy(envelope => envelope.Sequence).ToArray();
-        if (ordered.Length > _maxSize)
-        {
-            throw new InvalidOperationException(
-                $"{source} has {ordered.Length} commands, but max size is {_maxSize}.");
-        }
-
+        Require.That(
+            ordered.Length <= _maxSize,
+            () => new InvalidOperationException(
+                $"{source} has {ordered.Length} commands, but max size is {_maxSize}."));
         return ordered;
     }
 
@@ -239,10 +257,9 @@ public sealed class CommandQueue
     /// </summary>
     private void RememberKey(string key)
     {
-        if (_knownKeys.Add(key))
-        {
-            _knownKeyOrder.Enqueue(key);
-        }
+        // Порядок появления ключей ведётся только для новых ключей.
+        var added = _knownKeys.Add(key);
+        RememberNewKey[added](this, key);
 
         while (_knownKeys.Count > _knownKeysCapacity &&
                _knownKeyOrder.TryDequeue(out var oldest))
@@ -250,6 +267,13 @@ public sealed class CommandQueue
             _knownKeys.Remove(oldest);
         }
     }
+
+    private static readonly IReadOnlyDictionary<bool, Action<CommandQueue, string>> RememberNewKey =
+        new Dictionary<bool, Action<CommandQueue, string>>
+        {
+            [true] = (queue, key) => queue._knownKeyOrder.Enqueue(key),
+            [false] = (_, _) => { },
+        };
 
     /// <summary>
     /// Канонический idempotency key: <c>SHA256(scopeId|commandKey|canonicalJson)</c>

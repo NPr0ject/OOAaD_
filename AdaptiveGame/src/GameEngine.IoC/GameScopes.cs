@@ -20,25 +20,24 @@ public static class GameScopes
         get
         {
             var raw = GameIoC.Resolve<object>("IoC.Scope.Current");
-
-            if (GameIoC.FindKnownScope(raw) is { } known)
+            return raw switch
             {
-                return known;
-            }
-
-            // ThreadLocal преподавателя пуст на новом потоке и возвращает его
-            // внутренний root. Для этого потока явно ставим наш Scope-адаптер.
-            if (ReferenceEquals(raw, GameIoC.InternalRoot))
-            {
-                var root = GameIoC.Root;
-                CurrentSetCore(root);
-                return root;
-            }
-
-            throw new InvalidOperationException(
-                $"Current IoC scope has unexpected type '{raw.GetType().FullName}'. " +
-                "Use GameScopes.CurrentSet/New to create scopes.");
+                // ThreadLocal преподавателя пуст на новом потоке и возвращает его
+                // внутренний root. Для этого потока явно ставим наш Scope-адаптер.
+                _ when GameIoC.FindKnownScope(raw) is { } known => known,
+                _ when ReferenceEquals(raw, GameIoC.InternalRoot) => CurrentFromInternalRoot(),
+                _ => throw new InvalidOperationException(
+                    $"Current IoC scope has unexpected type '{raw.GetType().FullName}'. " +
+                    "Use GameScopes.CurrentSet/New to create scopes.")
+            };
         }
+    }
+
+    private static IScope CurrentFromInternalRoot()
+    {
+        var root = GameIoC.Root;
+        CurrentSetCore(root);
+        return root;
     }
 
     public static void CurrentSet(IScope scope)
@@ -53,14 +52,12 @@ public static class GameScopes
     {
         ArgumentNullException.ThrowIfNull(scope);
 
-        if (scope is not IRawScope rawScope)
-        {
-            throw new ArgumentException(
-                $"Scope must implement {nameof(IRawScope)} to expose the container " +
-                $"registration dictionary, got '{scope.GetType().FullName}'.",
-                nameof(scope));
-        }
+        Require.That(scope is IRawScope, () => new ArgumentException(
+            $"Scope must implement {nameof(IRawScope)} to expose the container " +
+            $"registration dictionary, got '{scope.GetType().FullName}'.",
+            nameof(scope)));
 
+        var rawScope = (IRawScope)scope;
         var command = App.Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Set", rawScope.Raw);
         command.Execute();
         GameIoC.RememberScope(scope);
@@ -71,17 +68,14 @@ public static class GameScopes
     {
         var parentScope = parent ?? Current;
 
-        if (parentScope is not IRawScope parentRaw)
-        {
-            throw new ArgumentException(
-                $"Parent scope must implement {nameof(IRawScope)} to expose the container " +
-                $"registration dictionary, got '{parentScope.GetType().FullName}'.",
-                nameof(parent));
-        }
+        Require.That(parentScope is IRawScope, () => new ArgumentException(
+            $"Parent scope must implement {nameof(IRawScope)} to expose the container " +
+            $"registration dictionary, got '{parentScope.GetType().FullName}'.",
+            nameof(parent)));
 
         // Родителем в контейнере обязан быть «сырой» словарь регистраций:
         // DependencyResolver приводит значение IoC.Scope.Parent к IDictionary.
-        var raw = GameIoC.Resolve<object>("IoC.Scope.Create", parentRaw.Raw);
+        var raw = GameIoC.Resolve<object>("IoC.Scope.Create", ((IRawScope)parentScope).Raw);
         var dictionary = raw as IDictionary<string, Func<object[], object>>
             ?? throw new InvalidOperationException("IoC.Scope.Create returned a non-dictionary scope.");
 

@@ -18,26 +18,18 @@ if (dslFiles.Count > 0)
 {
     var compiler = new DslCompiler(ArenaPolicies.Bindings);
     var leagueFile = args.SingleOrDefault(arg => arg.StartsWith("--league=", StringComparison.Ordinal));
-    var league = leagueFile is null ? null :
-        new MatchLeague(new LeagueRules(File.ReadAllText(leagueFile["--league=".Length..])));
+    // Лига создаётся только когда передан --league=<файл> (FirstOrDefault по одному элементу).
+    var league = new[] { leagueFile }.Where(file => file is not null)
+        .Select(file => new MatchLeague(new LeagueRules(File.ReadAllText(file!["--league=".Length..]))))
+        .FirstOrDefault();
     var games = new List<(GameBuildResult Game, InMemoryGameEventSink Log)>();
 
     foreach (var dslFile in dslFiles)
     {
         var log = new InMemoryGameEventSink();
         var matchAdapters = AdapterFactoryBuilder.Create(typeof(MovementPolicies).Assembly);
-        GameBuildResult game;
-        if (league is null)
-        {
-            var compiled = compiler.CompileFile(dslFile);
-            game = new GameBuilder(compiled.Definition.Id, matchAdapters, log)
-                .WithCompiledGame(compiled)
-                .BuildAndStart();
-        }
-        else
-        {
-            game = league.StartMatch(compiler, File.ReadAllText(dslFile), matchAdapters, log);
-        }
+        var game = league?.StartMatch(compiler, File.ReadAllText(dslFile), matchAdapters, log) ??
+            BuildGame(compiler, dslFile, matchAdapters, log);
         games.Add((game, log));
 
         Console.WriteLine($"Loaded '{game.Definition.Id}' from {dslFile}");
@@ -67,17 +59,14 @@ if (dslFiles.Count > 0)
 
             var accepted = game.Session.Enqueue("Movement",
                 new Dictionary<string, object?> { ["objectId"] = item.Id }, request.Key);
-            if (!accepted.Accepted)
-            {
-                throw new InvalidOperationException(accepted.Reason);
-            }
+            Require.That(accepted.Accepted, () => new InvalidOperationException(accepted.Reason));
 
             var tick = game.Session.Tick();
             item.Properties.TryGetValue("Position", out var position);
             var fuelText = FormatOptionalProperty(item, "Fuel", ", fuel=");
             Console.WriteLine($"{game.Definition.Id} {request.Key} {item.Id}: " +
                 $"tick={game.World.Tick}, position={position}{fuelText}, " +
-                $"result={tick.Error?.Message ?? (tick.CommandExecuted ? "ok" : "not executed")}");
+                $"result={tick.Error?.Message ?? DemoTables.TickResults[tick.CommandExecuted]}");
         }
     }
     foreach (var (game, log) in games)
@@ -170,27 +159,34 @@ foreach (var gameEvent in events.Events)
 static string FormatOptionalProperty(IGameItem item, string property, string prefix) =>
     item.Properties.TryGetValue(property, out var value) ? $"{prefix}{value}" : string.Empty;
 
+static GameBuildResult BuildGame(
+    DslCompiler compiler, string dslFile, IAdapterFactory matchAdapters, InMemoryGameEventSink log)
+{
+    var compiled = compiler.CompileFile(dslFile);
+    return new GameBuilder(compiled.Definition.Id, matchAdapters, log)
+        .WithCompiledGame(compiled)
+        .BuildAndStart();
+}
+
 static IReadOnlyList<string> GetDslFiles(string[] args)
 {
     var files = new List<string>();
-    var index = args.Length > 0 &&
-                string.Equals(args[0], "run", StringComparison.OrdinalIgnoreCase)
-        ? 1
-        : 0;
+    var index = DemoTables.RunOffsets[args.Length > 0 &&
+                string.Equals(args[0], "run", StringComparison.OrdinalIgnoreCase)];
 
     while (index < args.Length)
     {
         var argument = args[index];
-
-        if (index + 1 < args.Length &&
-            string.Equals(argument, "--file", StringComparison.OrdinalIgnoreCase))
+        switch (argument)
         {
-            index++;
-            files.Add(args[index]);
-        }
-        else if (!argument.StartsWith("--", StringComparison.Ordinal))
-        {
-            files.Add(argument);
+            case var file when string.Equals(file, "--file", StringComparison.OrdinalIgnoreCase) &&
+                               index + 1 < args.Length:
+                index++;
+                files.Add(args[index]);
+                break;
+            case var bare when !bare.StartsWith("--", StringComparison.Ordinal):
+                files.Add(bare);
+                break;
         }
 
         index++;
@@ -200,3 +196,20 @@ static IReadOnlyList<string> GetDslFiles(string[] args)
 }
 
 return 0;
+
+/// <summary>Итог тика без ошибки — по факту исполнения команды.</summary>
+internal static class DemoTables
+{
+    internal static readonly IReadOnlyDictionary<bool, string> TickResults = new Dictionary<bool, string>
+    {
+        [true] = "ok",
+        [false] = "not executed",
+    };
+
+    /// <summary>Смещение аргументов: подкоманда run пропускается.</summary>
+    internal static readonly IReadOnlyDictionary<bool, int> RunOffsets = new Dictionary<bool, int>
+    {
+        [false] = 0,
+        [true] = 1,
+    };
+}

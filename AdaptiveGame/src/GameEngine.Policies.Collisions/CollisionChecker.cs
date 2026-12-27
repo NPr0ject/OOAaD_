@@ -43,21 +43,19 @@ public static class CollisionChecker
 
         var edgeVector = edgeEnd - edgeStart;
         var determinant = GeometryPoint.Cross(ray.Direction, edgeVector);
-        if (Math.Abs(determinant) < 1e-6)
-        {
-            return false;
-        }
-
         var edgeOffset = edgeStart - ray.StartPoint;
         var rayParameter = GeometryPoint.Cross(edgeOffset, edgeVector) / determinant;
         var edgeParameter = GeometryPoint.Cross(edgeOffset, ray.Direction) / determinant;
 
-        if (rayParameter >= 0 && edgeParameter >= 0 && edgeParameter <= 1)
-        {
-            intersection = ray.StartPoint + (rayParameter * ray.Direction);
-            return true;
-        }
-
-        return false;
+        // Вырожденный случай (почти параллельные луч и ребро) отсеивается
+        // первым операндом &&, поэтому параметры вычислять заранее безопасно.
+        var hits = Math.Abs(determinant) >= 1e-6 &&
+                   rayParameter >= 0 &&
+                   edgeParameter >= 0 &&
+                   edgeParameter <= 1;
+        intersection = hits
+            ? ray.StartPoint + (rayParameter * ray.Direction)
+            : new GeometryPoint(0, 0);
+        return hits;
     }
 }
