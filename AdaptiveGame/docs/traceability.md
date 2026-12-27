@@ -312,4 +312,22 @@ AdaptiveGame\GameEngine.sln -c Release` — 0 warnings, 0 errors. Добавле
 ### Этап 6. Накопительный PR
 
 Накопительный PR сдачи (`submission/final`) вливается отдельным решением —
-рабочие PR этапов уже в `main` (PR #41, #42, #43, #44).
+рабочие PR этапов уже в `main` (PR #41, #42, #43, #44). Накопительный PR сдачи
+влит: PR #45, `main` содержит всё дерево `AdaptiveGame` поверх архива.
+
+### Конспект-паритет (PR #46, 2026-12-28)
+
+Механизмы лекционного конспекта, ранее заменённые эквивалентами, реализованы
+как в конспекте:
+
+| Конспект | Реализация | Тест |
+|---|---|---|
+| Кодогенерация регистраций: команды `*Command` с одним интерфейсным конструктором → `Commands_<ПолноеИмя>` + `<Контракт>_Adapter` | `src/GameEngine.Hosting/CommandAutoRegistration.cs` (`CommandRegistration.RegisterFrom`), идемпотентно | `tests/GameEngine.Tests/CommandAutoRegistrationTests.cs` (5) |
+| «Планировщик — какой игре отдать предпочтение» | `src/GameEngine.Server/Scheduler.cs` (`IGameScheduler`, `RoundRobinScheduler`), обход игр воркера сдвигается каждый проход | `tests/GameEngine.Tests/WorkerScaleTests.cs` |
+| «Увеличивать или уменьшать количество потоков» | `GameServer.ScaleWorkers(target)` — рост/уменьшение пула в рантайме, перенос игр под замком исполнителя | тот же файл |
+| «Резервный» исполнитель для перегруженных игр | `GameServer.RelocateOverloaded(limit)` — перенос на наименее загруженного воркера | тот же файл |
+| Singleton как антипаттерн; одна ссылка через IoC | `tests/GameEngine.Tests/IocSingletonPatternTests.cs` (+ `Lazy`: ровно один конструктор при 32 параллельных Resolve) | тот же файл |
+| «Эксперимент с проверкой пропускной способности при переносе игры на другой поток» | `tests/GameEngine.Tests/HandoffThroughputTests.cs`: ~60–97 тыс. команд/с до и после `Handoff` | тот же файл |
+
+После PR #46: тесты **299 + 29 + 27 = 355**, счётчик ветвлений **79**
+(бюджет 99), сборка 0 warnings.
