@@ -12,6 +12,9 @@ public interface IGameEventSink
 
 public sealed class InMemoryGameEventSink : IGameEventSink
 {
+    // Тики исполняются на потоке насоса/воркера, а HTTP-запросы читают ленту
+    // concurrently: добавление и снимок защищены замком.
+    private readonly object _gate = new();
     private readonly List<GameEvent> _events = new();
 
     public IReadOnlyList<GameEvent> Events => _events;
@@ -19,7 +22,20 @@ public sealed class InMemoryGameEventSink : IGameEventSink
     public void Publish(GameEvent gameEvent)
     {
         ArgumentNullException.ThrowIfNull(gameEvent);
-        _events.Add(gameEvent);
+        lock (_gate)
+        {
+            _events.Add(gameEvent);
+        }
+    }
+
+    /// <summary>Потокобезопасный снимок ленты: последовательные индексы устойчивы,
+    /// лента только дописывается, поэтому позиция элемента — его номер.</summary>
+    public IReadOnlyList<GameEvent> CopyEvents()
+    {
+        lock (_gate)
+        {
+            return _events.ToArray();
+        }
     }
 
     public bool Contains(string type) =>

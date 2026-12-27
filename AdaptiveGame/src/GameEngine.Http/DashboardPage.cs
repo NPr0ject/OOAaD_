@@ -145,7 +145,7 @@ internal static class DashboardPage
         html.AppendLine("<!DOCTYPE html><html><head><meta charset='utf-8'><title>AdaptiveGame — запуск</title>");
         html.AppendLine("<style>").Append(Style).AppendLine("</style></head><body>");
         html.AppendLine("""
-                <header><h1>AdaptiveGame — визуализированный запуск</h1><span id="gameId">—</span></header>
+                <header><h1>AdaptiveGame — визуализированный запуск</h1><span id="gameId">—</span><a href="/arena" style="margin-left:auto;color:#7fa7ff;font-size:13px">арена →</a></header>
                 <main>
                   <section>
                     <div class="card">
