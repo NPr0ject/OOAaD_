@@ -152,6 +152,15 @@
 
 ## 7. Числа
 
+**Обновление 2026-12-27.** Всего тестовых методов: **341** — **285** в
+`tests/GameEngine.Tests` (включая 1 async-тест `HotMigrationProcessTests`),
+**29** в `tests/GameEngine.ArchTests`, **27** в `tests/GameEngine.Analyzers.Tests`.
+Прогон: 285 + 29 + 27 = 341 пройдено, 0 пропущено; `dotnet build
+AdaptiveGame\GameEngine.sln -c Release` — 0 warnings, 0 errors. Добавленные
+позже 2026-11-29 тесты (этапы плана) по файлам не пересчитывались; новые файлы
+этапов 3–4: `tests/GameEngine.Tests/WorkerHandoffTests.cs` (2),
+`GameServerTests.cs` (6), `HotMigrationProcessTests.cs` (1).
+
 **Обновление 2026-11-29.** Всего тестовых методов (`[Fact]`): **178** —
 **122** в `tests/GameEngine.Tests`, **29** в `tests/GameEngine.ArchTests`,
 **27** в `tests/GameEngine.Analyzers.Tests`. Прогон: 122 + 29 + 27 = 178
@@ -264,3 +273,43 @@
 - [x] README и docs описывают запуск и расширение — `README.md`, `HANDOFF.md`,
   `docs/dsl.md`, `docs/serialization.md`, `docs/ioc.md`, `docs/abstractions.md`,
   `docs/analyzers.md`, `docs/implementation-plan.md`.
+
+## 9. Обновление 2026-12-27: этапы 3–5 плана (сверх ТЗ)
+
+Три этапа `implementation-plan.md`, добавленные после закрытия ТЗ. Требований
+ТЗ не меняют — см. таблицы выше.
+
+### Этап 3. Передача матча между воркерами внутри сервера
+
+| Что | Где | Тест |
+|---|---|---|
+| Маршрутизация игр по воркерам | `src/GameEngine.Server/GameRouter.cs:21` (`HashGameRouter`, детерминированный хеш), `IGameRouter` `:11` | `tests/GameEngine.Tests/GameServerTests.cs` `Router_spreads_games_and_is_deterministic` |
+| Перенос игры на другого воркера | `src/GameEngine.Server/GameServer.cs:217` (`Handoff`), `:231` (`Relocate`); статусы `HandoffStatus` `:28` | `tests/GameEngine.Tests/WorkerHandoffTests.cs` `Handoff_reports_unknown_match_idle_target_and_closed_server` |
+| Передача матча с сохранением порядка очереди | `src/GameEngine.Server/MatchLifecycle.cs:169` (`Handoff` под замком жизненного цикла) | `tests/GameEngine.Tests/WorkerHandoffTests.cs` `Handoff_moves_match_between_workers_and_keeps_queue_order` |
+| Многоворкерный сервер, тик под замком исполнителя | `src/GameEngine.Server/GameServer.cs:117-119` (`WorkerLoop` × `WorkerCount`), `:105` | `tests/GameEngine.Tests/GameServerTests.cs` `Attach_dispatches_and_worker_executes_tick`; `SoftStop_drains_queues_and_games_stop` |
+
+Инвариант: у матча в любой момент один исполнитель; порядок очереди
+сохраняется, команды не теряются и не исполняются дважды.
+
+### Этап 4. Горячая миграция между процессами
+
+| Что | Где | Тест |
+|---|---|---|
+| Реплика-воркер отдельного процесса (режим `--migration-replica`) | `src/GameEngine.Demo/Program.cs:12`, `:21`; `src/GameEngine.Demo/MigrationReplicaWorker.cs:26` (`Run`), протокол команд `:91` (`snapshot`/`delta`) | — (процессный CI-тест ниже) |
+| Дельта и полный snapshot в работающую сессию | `src/GameEngine.Serialization/HotMigrationReplica.cs:54` (`ApplyDelta`), `:107` (`ApplySnapshot`) | `tests/GameEngine.Tests/HotMigrationProcessTests.cs` `Owner_switch_between_processes_is_exactly_once_and_gap_recoverable` |
+| Ровно-один раз при смене владельца; разрыв `Sequence` → запрос snapshot | протокол Demo-воркера + `HotMigrationGapException` (`HotMigrationReplica.cs:12`) | тот же тест: доставка после разрыва восстанавливается полным снимком |
+
+Базовая (внутрипроцессная) горячая миграция — FR-16, AC-09 в §2 и §4.
+
+### Этап 5. Счётчик ветвлений в `src` ≤ 99
+
+| Метрика | Значение |
+|---|---|
+| Узлы Roslyn: `if` (включая else-if), `?:`, `switch`-statement, `switch`-expression | **79** (было 517 до этапа, 224 после раунда 1) |
+| Шлюз CI | `BRANCH_BUDGET=99`, блокирующий (`exit 1`) — `.github/workflows/adaptive-game-ci.yml`, `tools/count-branches.ps1` |
+| Поведение | без изменений: 285 unit + 29 Arch + 27 Analyzers тестов, 0 warnings |
+
+### Этап 6. Накопительный PR
+
+Накопительный PR сдачи (`submission/final`) вливается отдельным решением —
+рабочие PR этапов уже в `main` (PR #41, #42, #43, #44).
