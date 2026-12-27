@@ -8,6 +8,7 @@ on:
   push:
     branches:
       - adaptive/develop
+      - main
       - 'stage/**'
     paths:
       - 'AdaptiveGame/**'
@@ -99,4 +100,31 @@ jobs:
           Get-ChildItem AdaptiveGame/games -Filter *.game | ForEach-Object {
             dotnet run --project $demo --configuration Release --no-build -- run --file $_.FullName
             if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+
+  branch-budget:
+    name: branch budget (if/?:/switch in AdaptiveGame/src)
+    runs-on: windows-latest
+    # Шлюз по бюджету: счётчик ветвлений в AdaptiveGame/src не должен
+    # подниматься выше цели 99 — PR, поднимающий счётчик, будет падать.
+    env:
+      BRANCH_BUDGET: '99'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Count branch nodes (Roslyn)
+        shell: pwsh
+        run: pwsh -File AdaptiveGame/tools/count-branches.ps1
+
+      - name: Enforce budget
+        shell: pwsh
+        run: |
+          $out = pwsh -File AdaptiveGame/tools/count-branches.ps1
+          $out | ForEach-Object { Write-Host $_ }
+          $total = ($out | Where-Object { $_.Module -eq 'Total' }).Total
+          Write-Host "Total branch nodes: $total (budget $env:BRANCH_BUDGET)"
+          if ($total -gt [int]$env:BRANCH_BUDGET) {
+            Write-Error "Счётчик ветвлений $total превышает бюджет $env:BRANCH_BUDGET (цель <= 99)."
+            exit 1
           }

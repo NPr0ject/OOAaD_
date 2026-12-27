@@ -152,6 +152,15 @@
 
 ## 7. Числа
 
+**Обновление 2026-12-27.** Всего тестовых методов: **341** — **285** в
+`tests/GameEngine.Tests` (включая 1 async-тест `HotMigrationProcessTests`),
+**29** в `tests/GameEngine.ArchTests`, **27** в `tests/GameEngine.Analyzers.Tests`.
+Прогон: 285 + 29 + 27 = 341 пройдено, 0 пропущено; `dotnet build
+AdaptiveGame\GameEngine.sln -c Release` — 0 warnings, 0 errors. Добавленные
+позже 2026-11-29 тесты (этапы плана) по файлам не пересчитывались; новые файлы
+этапов 3–4: `tests/GameEngine.Tests/WorkerHandoffTests.cs` (2),
+`GameServerTests.cs` (6), `HotMigrationProcessTests.cs` (1).
+
 **Обновление 2026-11-29.** Всего тестовых методов (`[Fact]`): **178** —
 **122** в `tests/GameEngine.Tests`, **29** в `tests/GameEngine.ArchTests`,
 **27** в `tests/GameEngine.Analyzers.Tests`. Прогон: 122 + 29 + 27 = 178
@@ -264,3 +273,133 @@
 - [x] README и docs описывают запуск и расширение — `README.md`, `HANDOFF.md`,
   `docs/dsl.md`, `docs/serialization.md`, `docs/ioc.md`, `docs/abstractions.md`,
   `docs/analyzers.md`, `docs/implementation-plan.md`.
+
+## 9. Обновление 2026-12-27: этапы 3–5 плана (сверх ТЗ)
+
+Три этапа `implementation-plan.md`, добавленные после закрытия ТЗ. Требований
+ТЗ не меняют — см. таблицы выше.
+
+### Этап 3. Передача матча между воркерами внутри сервера
+
+| Что | Где | Тест |
+|---|---|---|
+| Маршрутизация игр по воркерам | `src/GameEngine.Server/GameRouter.cs:21` (`HashGameRouter`, детерминированный хеш), `IGameRouter` `:11` | `tests/GameEngine.Tests/GameServerTests.cs` `Router_spreads_games_and_is_deterministic` |
+| Перенос игры на другого воркера | `src/GameEngine.Server/GameServer.cs:217` (`Handoff`), `:231` (`Relocate`); статусы `HandoffStatus` `:28` | `tests/GameEngine.Tests/WorkerHandoffTests.cs` `Handoff_reports_unknown_match_idle_target_and_closed_server` |
+| Передача матча с сохранением порядка очереди | `src/GameEngine.Server/MatchLifecycle.cs:169` (`Handoff` под замком жизненного цикла) | `tests/GameEngine.Tests/WorkerHandoffTests.cs` `Handoff_moves_match_between_workers_and_keeps_queue_order` |
+| Многоворкерный сервер, тик под замком исполнителя | `src/GameEngine.Server/GameServer.cs:117-119` (`WorkerLoop` × `WorkerCount`), `:105` | `tests/GameEngine.Tests/GameServerTests.cs` `Attach_dispatches_and_worker_executes_tick`; `SoftStop_drains_queues_and_games_stop` |
+
+Инвариант: у матча в любой момент один исполнитель; порядок очереди
+сохраняется, команды не теряются и не исполняются дважды.
+
+### Этап 4. Горячая миграция между процессами
+
+| Что | Где | Тест |
+|---|---|---|
+| Реплика-воркер отдельного процесса (режим `--migration-replica`) | `src/GameEngine.Demo/Program.cs:12`, `:21`; `src/GameEngine.Demo/MigrationReplicaWorker.cs:26` (`Run`), протокол команд `:91` (`snapshot`/`delta`) | — (процессный CI-тест ниже) |
+| Дельта и полный snapshot в работающую сессию | `src/GameEngine.Serialization/HotMigrationReplica.cs:54` (`ApplyDelta`), `:107` (`ApplySnapshot`) | `tests/GameEngine.Tests/HotMigrationProcessTests.cs` `Owner_switch_between_processes_is_exactly_once_and_gap_recoverable` |
+| Ровно-один раз при смене владельца; разрыв `Sequence` → запрос snapshot | протокол Demo-воркера + `HotMigrationGapException` (`HotMigrationReplica.cs:12`) | тот же тест: доставка после разрыва восстанавливается полным снимком |
+
+Базовая (внутрипроцессная) горячая миграция — FR-16, AC-09 в §2 и §4.
+
+### Этап 5. Счётчик ветвлений в `src` ≤ 99
+
+| Метрика | Значение |
+|---|---|
+| Узлы Roslyn: `if` (включая else-if), `?:`, `switch`-statement, `switch`-expression | **79** (было 517 до этапа, 224 после раунда 1) |
+| Шлюз CI | `BRANCH_BUDGET=99`, блокирующий (`exit 1`) — `.github/workflows/adaptive-game-ci.yml`, `tools/count-branches.ps1` |
+| Поведение | без изменений: 285 unit + 29 Arch + 27 Analyzers тестов, 0 warnings |
+
+### Этап 6. Накопительный PR
+
+Накопительный PR сдачи (`submission/final`) вливается отдельным решением —
+рабочие PR этапов уже в `main` (PR #41, #42, #43, #44). Накопительный PR сдачи
+влит: PR #45, `main` содержит всё дерево `AdaptiveGame` поверх архива.
+
+### Конспект-паритет (PR #46, 2026-12-28)
+
+Механизмы лекционного конспекта, ранее заменённые эквивалентами, реализованы
+как в конспекте:
+
+| Конспект | Реализация | Тест |
+|---|---|---|
+| Кодогенерация регистраций: команды `*Command` с одним интерфейсным конструктором → `Commands_<ПолноеИмя>` + `<Контракт>_Adapter` | `src/GameEngine.Hosting/CommandAutoRegistration.cs` (`CommandRegistration.RegisterFrom`), идемпотентно | `tests/GameEngine.Tests/CommandAutoRegistrationTests.cs` (5) |
+| «Планировщик — какой игре отдать предпочтение» | `src/GameEngine.Server/Scheduler.cs` (`IGameScheduler`, `RoundRobinScheduler`), обход игр воркера сдвигается каждый проход | `tests/GameEngine.Tests/WorkerScaleTests.cs` |
+| «Увеличивать или уменьшать количество потоков» | `GameServer.ScaleWorkers(target)` — рост/уменьшение пула в рантайме, перенос игр под замком исполнителя | тот же файл |
+| «Резервный» исполнитель для перегруженных игр | `GameServer.RelocateOverloaded(limit)` — перенос на наименее загруженного воркера | тот же файл |
+| Singleton как антипаттерн; одна ссылка через IoC | `tests/GameEngine.Tests/IocSingletonPatternTests.cs` (+ `Lazy`: ровно один конструктор при 32 параллельных Resolve) | тот же файл |
+| «Эксперимент с проверкой пропускной способности при переносе игры на другой поток» | `tests/GameEngine.Tests/HandoffThroughputTests.cs`: ~60–97 тыс. команд/с до и после `Handoff` | тот же файл |
+
+После PR #46: тесты **299 + 29 + 27 = 355**, счётчик ветвлений **79**
+(бюджет 99), сборка 0 warnings.
+
+### Эксплуатационные механизмы сервера (PR #47, 2026-12-28)
+
+Эксплуатационная готовность сервера к длительной работе: ограничение частоты
+запросов, проверки здоровья, административные операции над всеми играми и
+фоновое продвижение игр.
+
+| Механизм | Реализация | Тест |
+|---|---|---|
+| Дросселирование запросов (token bucket, 429 + `Retry-After`) | `src/GameEngine.Http/Throttling.cs`: `IRequestThrottle.TryAcquire`, `TokenBucketThrottle(capacity, refillRate)` с ленивой вытеснением неактивных корзин, промежуточный слой `UseRequestThrottle` по имени аккаунта в authenticated-режиме | `tests/GameEngine.Tests/ThrottleAndReadinessTests.cs` (8) |
+| `/healthz` (живость) и `/readyz` (готовность) | `src/GameEngine.Http/OperationsHttp.cs`: `/readyz` учитывает `ServerState` серверного режима и статус сессии single-режима | тот же файл |
+| Административные операции над всеми играми | `src/GameEngine.Http/AdminHttp.cs`: `POST /api/admin/dump` (снимок всех игр одним документом), `POST /api/admin/restore` (отчёт restored/skipped с причинами, битый JSON → 400), `GET /api/admin/state` (сводка с закреплением матчей за воркерами); поверх `MatchLifecycle.Capture/RestartFrom/MatchIds/ServerState` | `tests/GameEngine.Tests/AdminEndpointTests.cs` (5) |
+| Авто-тик командой в очереди | `src/GameEngine.Runtime/GameSession.cs`: таймер ставит маркер-команду `Engine.AutoTick` с фиксированным ключом идемпотентности, дубликаты гасит очередь (`CommandQueue.ReleaseKey` освобождает ключ после извлечения); пауза/стоп останавливают | `tests/GameEngine.Tests/AutoTickTests.cs` (4) |
+
+Проектные решения:
+
+* Дроссель — классический token bucket на `ConcurrentDictionary` со списанием
+  без ветвлений (ноль узлов в бюджете) и ленивой очисткой корзин простаивающих
+  ключей: выделенный таймер очистки не нужен. Неаутентифицированный запрос
+  (ключ null) проходит свободно.
+* Авто-тик следует архитектуре движка: периодический источник лишь ставит
+  маркер-команду в игровую очередь, воркер исполняет её как обычную команду —
+  никакого отдельного потока тиков, дубликаты гасит идемпотентность очереди.
+* Маркер авто-тика — шум живого таймера, а не состояние игры: он и его ключ
+  идемпотентности отфильтрованы из снимков (`GameSnapshotFactory`), поэтому
+  холодная миграция не отвергает снимок с ждущим тиком, а после restore дедуп
+  не блокирует включение нового тика. Таймер не сериализуется (правило
+  «не сериализовать живые сервисы»).
+* Восстановление из внешнего документа — только в серверном режиме: у
+  single-хостинга нет публичного API запуска из произвольного снимка.
+* Продакшен-путь `MatchHttp.RunAsync` мапит operations/admin; `Build` остаётся
+  чистым — тесты мапят нужные группы сами. В `AccountHttp.BuildAsync` явная
+  цепочка `UseRouting → UseAuthentication → UseRequestThrottle →
+  UseAuthorization` до маппинга эндпоинтов.
+
+После PR #47: тесты **316 + 29 + 27 = 372**, счётчик ветвлений **81**
+(бюджет 99), сборка 0 warnings.
+
+### Живой просмотр игры — арена (PR #48, 2026-12-28)
+
+Страница `/arena` (`src/GameEngine.Http/ArenaPage.cs`) — canvas-визуализация
+single-режимой игры поверх уже существующего HTTP API, generic поверх
+DSL-свойств: ядро не знает о рендере, страница читает `/api/state` и `/api/events`.
+
+| Механизм | Реализация | Тест |
+|---|---|---|
+| Лента событий с устойчивыми индексами | `GET /api/events?after=N` (`GameHttpRuntime.Events`, окно 100 событий; `after = -1` — вся лента); данные событий упрощаются до JSON-безопасных значений | `tests/GameEngine.Tests/ArenaTests.cs` |
+| Насос тиков single-режима | `src/GameEngine.Http/SessionPump.cs`: фоновая задача исполняет `Tick` пока игра Running (в серверном режиме очередь качают воркеры, здесь воркера нет); выходит на Stopped/Failed/Finished и на остановке приложения; темп задаёт авто-тик | тот же файл |
+| Идемпотентный авто-тик | `POST /api/auto-tick` перезапускает таймер при повторном включении; регистрация маркера `Engine.AutoTick` в scope — однократная (иначе повторное включение падало «same key») | тот же файл |
+| Canvas-рендер и эффекты | отрисовка объектов с `Position` (цвет по team, поворот по Angle/Direction/Velocity, полоски Fuel/HP/Ammo, шлейфы, вектор скорости), интерполяция между снапшотами по alpha, эффекты из событий (`ObjectDestroyed` → взрыв, `CollisionDetected` → ударная волна, `ObjectCreated` → кольцо); кнопки команд на карточках объектов, «авто-огонь» по кругу | смоук через реальный Kestrel |
+| Кинематика из policy-библиотеки | `src/GameEngine.Policies.SpaceArena/Kinematics.cs`: `InertiaRule` — шаг интеграции `Position += Velocity` на тик, `Fuel` тает за тик движения (у снарядов фитиль тикает всегда), ноль топлива уничтожает; `ProjectileImpactRule` — снаряд вплотную к чужому объекту взрывается, `HP` цели тает до уничтожения, свои выстрелы друг в друга не бьют; снаряд покидает носитель с удвоенной скоростью и фитилем 8 тиков | `tests/GameEngine.Tests/KinematicsTests.cs` |
+| Команды в состоянии | `/api/state` отдаёт `commands` каждого объекта (capability его типа) и `statusName` — строку статуса: числовой энумер в JS не сравнить со строкой | `tests/GameEngine.Tests/KinematicsTests.cs` |
+
+Проектные решения:
+
+* Рендер generic: арена рисует любые DSL-игры по наличию свойств
+  (`Position`, `Angle k/n`, `Direction`, `Velocity`, `Fuel`, `HP`, `Ammo`)
+  и цвет по свойству `team` — никакой игровой лексики в коде страницы.
+* Маркер авто-тика — шум живого таймера, а не состояние игры: он отфильтрован
+  из снимков вместе с ключом идемпотентности (иначе холодная миграция
+  отвергает снимок, а после restore дедуп блокирует новый тик).
+* Опрос (120 мс) + лента событий вместо WebSocket: устойчивые индексы событий
+  дают дешёвое «догружаю после N», состояние — обычный опрос `/api/state`.
+* Кинематика — тоже policy, а не ядро: интеграция скорости, расход топлива и
+  попадания живут в `GameEngine.Policies.SpaceArena` и подключаются точкой
+  сборки HTTP-хоста. В движке тик равен исполнению одной команды, поэтому
+  шаг интеграции совпадает с тиком; DSL-игры, тратящие топливо в командах
+  (`starships.game`), не задвоают расход — их объекты без `Velocity` правилом
+  не трогаются.
+
+После PR #49: тесты **326 + 29 + 27 = 382**, счётчик ветвлений **82**
+(бюджет 99), сборка 0 warnings.

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using GameEngine.Abstractions;
 
 namespace GameEngine.Dsl;
 
@@ -43,6 +44,15 @@ public readonly record struct DslToken(
 /// <summary>Line-oriented lexer. Newlines are separators only and are not emitted.</summary>
 public sealed class DslLexer
 {
+    private sealed record TokenRule(Func<char, bool> Starts, Func<DslLexer, int, int, DslToken> Read);
+
+    private static readonly TokenRule[] TokenRules =
+    {
+        new(c => char.IsLetter(c) || c == '_', (lexer, line, column) => lexer.ReadIdentifier(line, column)),
+        new(char.IsDigit, (lexer, line, column) => lexer.ReadNumber(line, column)),
+        new(c => c == '"', (lexer, line, column) => lexer.ReadString(line, column))
+    };
+
     private readonly string _source;
     private int _position;
     private int _line = 1;
@@ -57,42 +67,26 @@ public sealed class DslLexer
     {
         var tokens = new List<DslToken>();
 
+        SkipTrivia();
         while (!IsAtEnd)
         {
+            tokens.Add(ReadToken());
             SkipTrivia();
-
-            if (IsAtEnd)
-            {
-                break;
-            }
-
-            var line = _line;
-            var column = _column;
-            var current = Current;
-
-            if (char.IsLetter(current) || current == '_')
-            {
-                tokens.Add(ReadIdentifier(line, column));
-                continue;
-            }
-
-            if (char.IsDigit(current))
-            {
-                tokens.Add(ReadNumber(line, column));
-                continue;
-            }
-
-            if (current == '"')
-            {
-                tokens.Add(ReadString(line, column));
-                continue;
-            }
-
-            tokens.Add(ReadSymbol(line, column));
         }
 
         tokens.Add(new DslToken(DslTokenKind.EndOfFile, string.Empty, null, _line, _column));
         return tokens;
+    }
+
+    private DslToken ReadToken()
+    {
+        var current = Current;
+        foreach (var rule in TokenRules.Where(rule => rule.Starts(current)))
+        {
+            return rule.Read(this, _line, _column);
+        }
+
+        return ReadSymbol(_line, _column);
     }
 
     private bool IsAtEnd => _position >= _source.Length;
@@ -119,13 +113,10 @@ public sealed class DslLexer
         return current;
     }
 
-    private bool Match(char expected)
-    {
-        if (Current != expected)
-        {
-            return false;
-        }
+    private bool Match(char expected) => Current == expected && TryAdvance();
 
+    private bool TryAdvance()
+    {
         Advance();
         return true;
     }
@@ -134,42 +125,42 @@ public sealed class DslLexer
     {
         while (!IsAtEnd)
         {
-            if (char.IsWhiteSpace(Current))
+            switch (Current)
             {
-                Advance();
-                continue;
-            }
+                case '/' when Peek() == '/':
+                    while (!IsAtEnd && Current != '\n')
+                    {
+                        Advance();
+                    }
 
-            if (Current == '/' && Peek() == '/')
-            {
-                while (!IsAtEnd && Current != '\n')
-                {
-                    Advance();
-                }
-
-                continue;
-            }
-
-            if (Current == '/' && Peek() == '*')
-            {
-                Advance();
-                Advance();
-                while (!IsAtEnd && !(Current == '*' && Peek() == '/'))
-                {
-                    Advance();
-                }
-
-                if (!IsAtEnd)
-                {
+                    continue;
+                case '/' when Peek() == '*':
                     Advance();
                     Advance();
-                }
+                    while (!IsAtEnd && !(Current == '*' && Peek() == '/'))
+                    {
+                        Advance();
+                    }
 
-                continue;
+                    SkipClosingMarker();
+                    continue;
+                case char separator when char.IsWhiteSpace(separator):
+                    Advance();
+                    continue;
             }
 
             break;
         }
+    }
+
+    // Символы «*/» не содержат перевода строки, поэтому их можно
+    // пропустить сдвигом позиции без ломки счётчика строк.
+    private void SkipClosingMarker() => _ = !IsAtEnd && CloseBlockComment();
+
+    private bool CloseBlockComment()
+    {
+        _position += 2;
+        return true;
     }
 
     private DslToken ReadIdentifier(int line, int column)
@@ -192,18 +183,23 @@ public sealed class DslLexer
             Advance();
         }
 
-        if (!IsAtEnd && Current == '.' && char.IsDigit(Peek()))
-        {
-            Advance();
-            while (!IsAtEnd && char.IsDigit(Current))
-            {
-                Advance();
-            }
-        }
+        // Дробная часть читается только после точки и следующей за ней цифры.
+        _ = !IsAtEnd && Current == '.' && char.IsDigit(Peek()) && ReadFraction();
 
         var text = _source[start.._position];
         var value = double.Parse(text, CultureInfo.InvariantCulture);
         return new DslToken(DslTokenKind.Number, text, value, line, column);
+    }
+
+    private bool ReadFraction()
+    {
+        Advance();
+        while (!IsAtEnd && char.IsDigit(Current))
+        {
+            Advance();
+        }
+
+        return true;
     }
 
     private DslToken ReadString(int line, int column)
@@ -213,39 +209,41 @@ public sealed class DslLexer
 
         while (!IsAtEnd && Current != '"')
         {
-            if (Current == '\\')
-            {
-                Advance();
-                if (IsAtEnd)
-                {
-                    break;
-                }
-
-                var escaped = Advance();
-                builder.Append(escaped switch
-                {
-                    'n' => '\n',
-                    'r' => '\r',
-                    't' => '\t',
-                    '"' => '"',
-                    '\\' => '\\',
-                    _ => escaped
-                });
-                continue;
-            }
-
-            builder.Append(Advance());
+            builder.Append(ReadStringCharacter(line, column));
         }
 
-        if (IsAtEnd)
-        {
-            throw new DslParseException("Unterminated string literal.", line, column);
-        }
+        Require.That(!IsAtEnd, () => new DslParseException("Unterminated string literal.", line, column));
 
         Advance(); // closing quote
         var value = builder.ToString();
         return new DslToken(DslTokenKind.String, value, value, line, column);
     }
+
+    private char ReadStringCharacter(int line, int column)
+    {
+        if (Current != '\\')
+        {
+            return Advance();
+        }
+
+        Advance();
+        // После обратной косой черты обязан следовать экранируемый символ.
+        Require.That(!IsAtEnd, () => new DslParseException("Unterminated string literal.", line, column));
+        return Escape(Advance());
+    }
+
+    // Таблица escape-последовательностей; незнакомый символ остаётся без изменений.
+    private static readonly IReadOnlyDictionary<char, char> Escapes =
+        new Dictionary<char, char>
+        {
+            ['n'] = '\n',
+            ['r'] = '\r',
+            ['t'] = '\t',
+            ['"'] = '"',
+            ['\\'] = '\\'
+        };
+
+    private static char Escape(char escaped) => Escapes.GetValueOrDefault(escaped, escaped);
 
     private DslToken ReadSymbol(int line, int column)
     {

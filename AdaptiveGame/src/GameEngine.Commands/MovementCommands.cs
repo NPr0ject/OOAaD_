@@ -12,48 +12,50 @@ public sealed class CheckFuelCommand : ICommand
     {
         _adapters = adapters ?? throw new ArgumentNullException(nameof(adapters));
         _item = item ?? throw new ArgumentNullException(nameof(item));
-        if (amount <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(amount), "Fuel amount must be positive.");
-        }
-
-        _amount = amount;
+        _amount = ResourceRequirements.Fuel.ValidateAmount(amount);
     }
 
     public void Execute()
     {
         var fueled = _adapters.Create<IFueledObject>(_item);
-        if (fueled.Fuel < _amount)
-        {
-            throw new CommandRejectedException(
-                $"Object '{_item.Id}' has {fueled.Fuel} fuel, but {_amount} is required.");
-        }
+        ResourceRequirements.Fuel.EnsureAvailable(fueled, _item, _amount);
     }
 }
 
 public sealed class MoveForwardCommand : ICommand
 {
-    private readonly IAdapterFactory _adapters;
-    private readonly IGameItem _item;
+    private readonly Func<IMovingObject> _moving;
+    private readonly string _id;
     private readonly IGameEventSink _events;
 
     public MoveForwardCommand(IAdapterFactory adapters, IGameItem item, IGameEventSink events)
     {
-        _adapters = adapters ?? throw new ArgumentNullException(nameof(adapters));
-        _item = item ?? throw new ArgumentNullException(nameof(item));
+        ArgumentNullException.ThrowIfNull(adapters);
+        ArgumentNullException.ThrowIfNull(item);
+        _moving = () => adapters.Create<IMovingObject>(item);
+        _id = item.Id;
+        _events = events ?? throw new ArgumentNullException(nameof(events));
+    }
+
+    public MoveForwardCommand(IMovingObject moving, string id, IGameEventSink events)
+    {
+        ArgumentNullException.ThrowIfNull(moving);
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        _moving = () => moving;
+        _id = id;
         _events = events ?? throw new ArgumentNullException(nameof(events));
     }
 
     public void Execute()
     {
-        var moving = _adapters.Create<IMovingObject>(_item);
+        var moving = _moving();
         moving.Position = moving.Position + moving.Velocity;
         _events.Publish(new GameEvent(
             "ObjectMoved",
-            $"Object '{_item.Id}' moved to {moving.Position}.",
+            $"Object '{_id}' moved to {moving.Position}.",
             new Dictionary<string, object?>
             {
-                ["objectId"] = _item.Id,
+                ["objectId"] = _id,
                 ["position"] = moving.Position
             }));
     }
@@ -75,22 +77,13 @@ public sealed class SpendFuelCommand : ICommand
         _adapters = adapters ?? throw new ArgumentNullException(nameof(adapters));
         _item = item ?? throw new ArgumentNullException(nameof(item));
         _events = events ?? throw new ArgumentNullException(nameof(events));
-        if (amount <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(amount), "Fuel amount must be positive.");
-        }
-
-        _amount = amount;
+        _amount = ResourceRequirements.Fuel.ValidateAmount(amount);
     }
 
     public void Execute()
     {
         var fueled = _adapters.Create<IFueledObject>(_item);
-        if (fueled.Fuel < _amount)
-        {
-            throw new CommandRejectedException(
-                $"Object '{_item.Id}' has {fueled.Fuel} fuel, but {_amount} is required.");
-        }
+        ResourceRequirements.Fuel.EnsureAvailable(fueled, _item, _amount);
 
         fueled.Fuel -= _amount;
         _events.Publish(new GameEvent(
@@ -154,12 +147,11 @@ public sealed class CheckPositionCommand : ICommand
     public void Execute()
     {
         var position = _adapters.Create<IMovingObject>(_item).Position;
-        if (position.X < _min.X || position.Y < _min.Y ||
-            position.X > _max.X || position.Y > _max.Y)
-        {
-            throw new CommandRejectedException(
-                $"Object '{_item.Id}' position {position} is outside [{_min}; {_max}].");
-        }
+        Require.That(
+            position.X >= _min.X && position.Y >= _min.Y &&
+            position.X <= _max.X && position.Y <= _max.Y,
+            () => new CommandRejectedException(
+                $"Object '{_item.Id}' position {position} is outside [{_min}; {_max}]."));
     }
 }
 
@@ -205,11 +197,8 @@ public sealed class CheckAngularVelocityCommand : ICommand
     public void Execute()
     {
         var rotating = _adapters.Create<IRotatingObject>(_item);
-        if (rotating.AngularVelocity.IsZero)
-        {
-            throw new CommandRejectedException(
-                $"Object '{_item.Id}' cannot rotate because AngularVelocity is zero.");
-        }
+        Require.That(!rotating.AngularVelocity.IsZero, () => new CommandRejectedException(
+            $"Object '{_item.Id}' cannot rotate because AngularVelocity is zero."));
     }
 }
 

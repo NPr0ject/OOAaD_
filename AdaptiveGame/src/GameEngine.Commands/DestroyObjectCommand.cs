@@ -13,12 +13,16 @@ public sealed class DestroyObjectCommand : ICommand
     /// <see cref="IGameObjectStore"/>), а сами команды зависят от своей части.
     /// </summary>
     public DestroyObjectCommand(IGameWorld world, IGameItem item, IGameEventSink events)
+        : this(world, item, events, LastTeamStanding.Instance) { }
+
+    public DestroyObjectCommand(
+        IGameWorld world, IGameItem item, IGameEventSink events, IWinCondition condition)
     {
         ArgumentNullException.ThrowIfNull(world);
 
         _macro = new MacroCommand(
             new MarkDestroyedCommand(world, item, events),
-            new CheckWinConditionCommand(world, world, events));
+            new CheckWinConditionCommand(world, world, events, condition));
     }
 
     public void Execute() => _macro.Execute();
@@ -55,40 +59,30 @@ public sealed class CheckWinConditionCommand : ICommand
     private readonly IGameState _state;
     private readonly IGameObjectStore _objects;
     private readonly IGameEventSink _events;
+    private readonly IWinCondition _condition;
 
     public CheckWinConditionCommand(
         IGameState state,
         IGameObjectStore objects,
         IGameEventSink events)
+        : this(state, objects, events, LastTeamStanding.Instance) { }
+
+    public CheckWinConditionCommand(
+        IGameState state, IGameObjectStore objects, IGameEventSink events, IWinCondition condition)
     {
         _state = state ?? throw new ArgumentNullException(nameof(state));
         _objects = objects ?? throw new ArgumentNullException(nameof(objects));
+        _condition = condition ?? throw new ArgumentNullException(nameof(condition));
         _events = events ?? throw new ArgumentNullException(nameof(events));
     }
 
     public void Execute()
     {
-        if (_state.Status != GameStatus.Running)
-        {
-            return;
-        }
-
-        var teams = _objects.Alive()
-            .Select(item => item.Properties.TryGetValue("Team", out var team)
-                ? team?.ToString()
-                : null)
-            .Where(team => !string.IsNullOrWhiteSpace(team))
-            .Distinct(StringComparer.Ordinal)
-            .ToArray();
-
-        if (teams.Length == 1)
-        {
-            new EndGameCommand(_state, _events, teams[0]).Execute();
-        }
-        else if (teams.Length == 0)
-        {
-            new EndGameCommand(_state, _events, winnerTeam: null).Execute();
-        }
+        // Победа проверяется только в состоянии Running: иначе тик ничего не завершает.
+        string? winner = null;
+        var shouldEnd = _state.Status == GameStatus.Running
+            && _condition.TryFinish(_objects.Alive(), out winner);
+        _ = shouldEnd && Flow.Once(() => new EndGameCommand(_state, _events, winner).Execute());
     }
 }
 

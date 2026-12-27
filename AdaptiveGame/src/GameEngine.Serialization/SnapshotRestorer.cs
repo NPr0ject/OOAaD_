@@ -20,42 +20,27 @@ public static class SnapshotRestorer
         ArgumentNullException.ThrowIfNull(snapshot);
         ArgumentNullException.ThrowIfNull(session);
 
-        if (snapshot.FormatVersion != GameSnapshotFactory.CurrentFormatVersion)
-        {
-            throw new NotSupportedException(
+        Require.That(snapshot.FormatVersion == GameSnapshotFactory.CurrentFormatVersion,
+            () => new NotSupportedException(
                 $"Snapshot format {snapshot.FormatVersion} is not supported. " +
-                $"Expected {GameSnapshotFactory.CurrentFormatVersion}.");
-        }
+                $"Expected {GameSnapshotFactory.CurrentFormatVersion}."));
 
         MigrationCompatibility.EnsureCompatible(snapshot, session.Definition, mode, options);
 
-        if (!string.Equals(snapshot.GameId, session.Definition.Id, StringComparison.Ordinal))
-        {
-            throw new InvalidOperationException(
-                $"Snapshot belongs to game '{snapshot.GameId}', not '{session.Definition.Id}'.");
-        }
+        GameIdentity.RequireMatch(snapshot.GameId, session.Definition.Id,
+            () => $"Snapshot belongs to game '{snapshot.GameId}', not '{session.Definition.Id}'.");
 
-        if (session.World is not GameWorld world)
-        {
-            throw new NotSupportedException(
-                $"Snapshot restore requires {nameof(GameWorld)}, got '{session.World.GetType().FullName}'.");
-        }
+        Require.That(session.World is GameWorld,
+            () => new NotSupportedException(
+                $"Snapshot restore requires {nameof(GameWorld)}, got '{session.World.GetType().FullName}'."));
 
         // Проверка статуса — только через узкий контракт состояния (ISP).
+        var world = (GameWorld)session.World;
         IGameState state = world;
 
         // Target can be built with Build() without Start(). Cold migration must
         // recreate capability registrations before queued commands are resolved.
-        if (!session.IsInitialized)
-        {
-            if (state.Status is not (GameStatus.Created or GameStatus.Lobby))
-            {
-                throw new InvalidOperationException(
-                    $"Cannot initialize target session with status {state.Status}.");
-            }
-
-            session.Start();
-        }
+        InitializationSteps[session.IsInitialized](session, state);
 
         var objects = snapshot.Objects
             .Select(item => CreateGameItem(item, session.Definition))
@@ -81,6 +66,27 @@ public static class SnapshotRestorer
         session.SynchronizeMetrics();
     }
 
+    /// <summary>
+    /// Инициализация целевой сессии перед восстановлением: неинициализированная
+    /// сессия стартует, уже инициализированная остаётся как есть.
+    /// </summary>
+    private static readonly IReadOnlyDictionary<bool, Action<GameSession, IGameState>> InitializationSteps =
+        new Dictionary<bool, Action<GameSession, IGameState>>
+        {
+            // Сессия уже инициализирована: повторный Start не требуется.
+            [true] = (_, _) => { },
+
+            // Target can be built with Build() without Start(). Cold migration must
+            // recreate capability registrations before queued commands are resolved.
+            [false] = (session, state) =>
+            {
+                Require.That(state.Status is GameStatus.Created or GameStatus.Lobby,
+                    () => new InvalidOperationException(
+                        $"Cannot initialize target session with status {state.Status}."));
+                session.Start();
+            },
+        };
+
     private static GameItem CreateGameItem(
         GameItemSnapshot snapshot,
         GameDefinition definition)
@@ -92,15 +98,9 @@ public static class SnapshotRestorer
         var type = definition.ObjectTypes.FirstOrDefault(candidate =>
             string.Equals(candidate.Name, snapshot.Type, StringComparison.OrdinalIgnoreCase));
 
-        if (type is not null)
+        foreach (var property in type?.Properties ?? Enumerable.Empty<PropertyDefinition>())
         {
-            foreach (var property in type.Properties)
-            {
-                if (!properties.ContainsKey(property.Name))
-                {
-                    properties[property.Name] = property.DefaultValue;
-                }
-            }
+            properties.TryAdd(property.Name, property.DefaultValue);
         }
 
         return new GameItem(

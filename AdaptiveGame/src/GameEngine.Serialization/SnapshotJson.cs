@@ -63,30 +63,22 @@ public sealed class ObjectValueJsonConverter : JsonConverter<object?>
 
     private static object? FromObject(JsonElement element)
     {
-        if (element.TryGetProperty("$type", out var type))
+        var marker = element.TryGetProperty("$type", out var type) ? type.GetString() : null;
+        return marker switch
         {
-            var marker = type.GetString();
-            if (string.Equals(marker, "Vector2", StringComparison.Ordinal))
-            {
-                return new Vector2(
-                    element.GetProperty("x").GetDouble(),
-                    element.GetProperty("y").GetDouble());
-            }
+            "Vector2" => new Vector2(
+                element.GetProperty("x").GetDouble(),
+                element.GetProperty("y").GetDouble()),
+            "Angle" => new Angle(
+                element.GetProperty("k").GetInt32(),
+                element.GetProperty("n").GetInt32()),
+            "GameItemRef" when element.TryGetProperty("id", out var id) => id.GetString(),
+            _ => FromDictionary(element)
+        };
+    }
 
-            if (string.Equals(marker, "Angle", StringComparison.Ordinal))
-            {
-                return new Angle(
-                    element.GetProperty("k").GetInt32(),
-                    element.GetProperty("n").GetInt32());
-            }
-
-            if (string.Equals(marker, "GameItemRef", StringComparison.Ordinal) &&
-                element.TryGetProperty("id", out var id))
-            {
-                return id.GetString();
-            }
-        }
-
+    private static object? FromDictionary(JsonElement element)
+    {
         var dictionary = new Dictionary<string, object?>(StringComparer.Ordinal);
         foreach (var property in element.EnumerateObject())
         {

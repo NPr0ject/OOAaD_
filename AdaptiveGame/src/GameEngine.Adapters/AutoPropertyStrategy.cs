@@ -23,43 +23,31 @@ public sealed class AutoPropertyStrategy : IPropertyStrategy
             return property.GetValue(item);
         }
 
-        if (item.Properties.TryGetValue(key.PropertyName, out var value))
-        {
-            return value;
-        }
-
-        throw new InvalidOperationException(
+        return item.Properties.ValueOr(key.PropertyName, () => new InvalidOperationException(
             $"Cannot read property '{key}': item '{item.Id}' of type '{item.Type}' " +
-            $"has neither a public CLR property nor a property bag entry.");
+            "has neither a public CLR property nor a property bag entry."));
     }
 
     public void Write(IGameItem item, PropertyKey key, object? value)
     {
-        ArgumentNullException.ThrowIfNull(item);
-
         var property = FindProperty(item.GetType(), key.PropertyName);
-        if (property is not null)
-        {
-            if (!property.CanWrite)
-            {
-                throw new InvalidOperationException(
-                    $"Cannot write property '{key}': CLR property " +
-                    $"'{property.DeclaringType?.FullName}.{property.Name}' is read-only.");
-            }
+        Require.That(property is null || property.CanWrite, () => new InvalidOperationException(
+            $"Cannot write property '{key}': CLR property " +
+            $"'{property!.DeclaringType?.FullName}.{property.Name}' is read-only."));
 
-            property.SetValue(item, Coerce(value, property.PropertyType));
-            return;
-        }
+        // Найдено CLR-свойство — пишем в него, property bag не трогаем;
+        // иначе запись уходит в property bag изменяемого объекта.
+        _ = property is not null
+            && Flow.Once(() => property.SetValue(item, Coerce(value, property.PropertyType)));
+        _ = property is not null || Flow.Once(() => WriteToBag(item, key, value));
+    }
 
-        if (item is IMutableGameItem mutableItem)
-        {
-            mutableItem.SetProperty(key.PropertyName, value);
-            return;
-        }
-
-        throw new InvalidOperationException(
+    private static void WriteToBag(IGameItem item, PropertyKey key, object? value)
+    {
+        Require.That(item is IMutableGameItem, () => new InvalidOperationException(
             $"Cannot write property '{key}': item '{item.Id}' of type '{item.Type}' " +
-            "has no public CLR property.");
+            "has no public CLR property."));
+        ((IMutableGameItem)item).SetProperty(key.PropertyName, value);
     }
 
     private static PropertyInfo? FindProperty(Type type, string name) =>
@@ -81,24 +69,15 @@ public sealed class AutoPropertyStrategy : IPropertyStrategy
 
     public static object? Coerce(object? value, Type targetType)
     {
-        if (value is null)
-        {
-            return targetType.IsValueType && Nullable.GetUnderlyingType(targetType) is null
-                ? Activator.CreateInstance(targetType)
-                : null;
-        }
-
-        if (targetType.IsInstanceOfType(value))
-        {
-            return value;
-        }
-
         var underlying = Nullable.GetUnderlyingType(targetType) ?? targetType;
-        if (underlying.IsEnum)
+        return value switch
         {
-            return Enum.Parse(underlying, value.ToString()!, ignoreCase: true);
-        }
-
-        return Convert.ChangeType(value, underlying);
+            null => targetType.IsValueType && Nullable.GetUnderlyingType(targetType) is null
+                ? Activator.CreateInstance(targetType)
+                : null,
+            _ when targetType.IsInstanceOfType(value) => value,
+            _ when underlying.IsEnum => Enum.Parse(underlying, value.ToString()!, ignoreCase: true),
+            _ => Convert.ChangeType(value, underlying)
+        };
     }
 }

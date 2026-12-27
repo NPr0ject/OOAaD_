@@ -1,8 +1,8 @@
 # Покрытие конспекта (стр. 1–95) и новые подсистемы
 
 Каждый раздел конспекта сопоставлен с реализацией в `AdaptiveGame/`.
-«Референс» — репозиторий `Baklanov-Daniil/ooaip` (ветка `devtest`), по образцу
-которого выдержаны принципы SOLID/DI/IoC и паттерны Command + Adapter.
+Принципы SOLID/DI/IoC и паттерны Command + Adapter выдержаны по конспекту
+лекций и требованиям ТЗ.
 
 ## Подсистемы по требованиям лабораторной
 
@@ -11,7 +11,7 @@
 | Перезапуск и остановка сервера | `GameHost.Restart` (snapshot → stop → пересоздание → restore), `GameSession.RequestSoftStop`/`Stop`, HTTP `POST /api/restart`, `/api/stop`, `/api/soft-stop`; на уровне сервера — `GameServer.SoftStop/StopNow/Pause/Resume/Restart` |
 | Многопоточность и скоупы | `GameEngine.Server`: N воркеров-потоков (`WorkerLoop`), игра-актор закреплена за воркером по `HashGameRouter` (hash(gameId) mod N), тик выполняется с явным `GameScopes.Enter(scope)` — thread-local scope ставится на потоке воркера; root-scope потокобезопасен, game-scope обслуживается одним потоком |
 | Конструктор правил | `RuleSpec`/`RuleBuilder`/`RuleComposer` в `GameEngine.Runtime` (декларативные условия: свойство объекта, aliveCount, tick, константа; режимы assert/deny); `RuleEngine.Add` — правила добавляются в работающую сессию; HTTP `POST /api/rules`, `GET /api/rules` |
-| Визуализированный запуск | Дашборд `GET /` в `GameEngine.Http` (`DashboardPage`): лампа-статус, цепочка жизненного цикла, метрики tick/sequence/objects/rules, кнопки Tick/Pause/Resume/SoftStop/Stop/Restart, отправка команды, конструктор правил, таблица объектов, журнал операций |
+| Визуализированный запуск | Дашборд `GET /` в `GameEngine.Http` (`DashboardPage`): лампа-статус, цепочка жизненного цикла, метрики tick/sequence/objects/rules, кнопки Tick/Pause/Resume/SoftStop/Stop/Restart, отправка команды, конструктор правил, таблица объектов, журнал операций; арена `GET /arena` (`ArenaPage`): canvas-рендер DSL-объектов, лента событий `GET /api/events?after=N` с эффектами (взрыв/ударная волна/кольцо), интерполяция между тиками, управление игрой и отправка команд |
 
 ## Стр. 1–4. Вычислимые функции и ОО-методология
 
@@ -34,7 +34,7 @@
 
 ## Стр. 13–25. Паттерны проектирования
 
-| Тема | Референс | Реализация |
+| Тема | Конспект | Реализация |
 |---|---|---|
 | IoC.Register / Resolve (кода вручную нет) | `SpaceBattle.Lib/Strategies/*` | `RegisterCapabilityCommand` + `GameBuilder`; регистрации генерируются компиляцией DSL (`GameEngine.Dsl`), без ручного кода |
 | Singleton — антипаттерн | «IOneShot» через IoC | Общий объект регистрируется в scope фабрикой, возвращающей один и тот же экземпляр; статических singleton-классов в ядре нет |
@@ -46,7 +46,7 @@
 
 ## Стр. 26–32. Стратегии, команды и макрокоманды
 
-| Тема | Референс | Реализация |
+| Тема | Конспект | Реализация |
 |---|---|---|
 | Переработка адаптера: IoC напрямую не вызывается | `MovingObjectAdapter` через `IoC.Resolve` | В командах нет статического IoC: правило GE0004 запрещает `GameIoC` в командах, зависимости — `ICommandResolver`/`IAdapterFactory` из контекста |
 | Проблема сложности: `Velocity: int`, `Angle: k/n` | `SpaceBattle.Lib/DataType/Angle.cs` | `GameEngine.Abstractions.Angle` — точная дробь k/n, сокращение на НОД, `ToRadians()` только для тригонометрии |
@@ -60,7 +60,7 @@
 
 ## Стр. 33–42. Адаптеры, фабрики и архитектура сервера
 
-| Тема | Референс | Реализация |
+| Тема | Конспект | Реализация |
 |---|---|---|
 | Адаптер получает значение через механизм разрешения зависимостей | `get => IoC.Resolve<Point>("Location", _item)` | `GameItemPropertyAccessor` → `PropertyStrategyRegistry` (auto-стратегия / custom) — тот же механизм разрешения, но через порт, а не статический IoC |
 | «К адаптеру нужно написать фабрику» | — | `IAdapterFactory` + `DispatchProxyAdapterFactory` |
@@ -106,7 +106,7 @@
 
 ## Стр. 63–82. Паттерны GoF и Builder
 
-| Тема | Референс | Реализация |
+| Тема | Конспект | Реализация |
 |---|---|---|
 | GoF-каталог | — | Используются: Command (`ICommand`), Adapter, Builder (`GameBuilder`), Singleton-как-объект-scope, Factory, Proxy, Composite (`MacroCommand`), Decorator (`WorldTransactionCommand`) |
 | Builder: IsHighTriangle через MatrixReader | — | `GameBuilder` собирает `InitializeGameCommand`; чтение с накоплением — `ObjectTypeBuilder` |
@@ -116,7 +116,7 @@
 
 ## Стр. 73–95. Prototype, Proxy, управление объектами
 
-| Тема | Референс | Реализация |
+| Тема | Конспект | Реализация |
 |---|---|---|
 | Prototype / виртуальный конструктор | `IClonable.Clone` | `GameItem.Clone()`; snapshot-восстановление строит объекты заново (StateSnapshotCopier) |
 | Bridge: поведение меняется во время выполнения | `Matrix` + `MatrixImpl` | Адаптер/стратегия заменяются регистрацией в scope без правки клиента |
@@ -126,7 +126,7 @@
 | Proxy для ленивых вычислений `(A*B+C)[0][2]` | — | Ленивое разрешение: capability резолвится в момент тика, а не при регистрации |
 | Builder — частный случай Proxy | — | `GameBuilder` отложенно строит `InitializeGameCommand` |
 
-## Соответствие принципам (по образцу референс-репозитория)
+## Соответствие принципам
 
 * **SOLID** — анализатор GE0001–GE0004 (игровая лексика в ядре, `using Dsl` в ядре,
   `for`, статический `GameIoC` в командах) + arch-тесты (границы проектов, ISP,

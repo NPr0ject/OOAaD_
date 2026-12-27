@@ -20,16 +20,14 @@ public sealed class StartGameCommand : ICommand
 
     public void Execute()
     {
-        if (_state.Status == GameStatus.Running)
-        {
-            return;
-        }
+        // Повторный старт — no-op: статус Running сохраняется, событие не публикуется.
+        _ = _state.Status == GameStatus.Running || Flow.Once(Start);
+    }
 
-        if (_definition.Teams.Count == 0)
-        {
-            throw new CommandRejectedException(
-                $"Game '{_definition.Id}' cannot start without teams.");
-        }
+    private void Start()
+    {
+        Require.That(_definition.Teams.Count > 0, () => new CommandRejectedException(
+            $"Game '{_definition.Id}' cannot start without teams."));
 
         _state.Status = GameStatus.Running;
         _events.Publish(new GameEvent(

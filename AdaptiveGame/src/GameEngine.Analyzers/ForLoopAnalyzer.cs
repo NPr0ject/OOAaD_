@@ -38,11 +38,8 @@ public sealed class ForLoopAnalyzer : DiagnosticAnalyzer
     {
         var forStatement = (ForStatementSyntax)context.Node;
         var namespaceName = AnalyzerGate.GetEnclosingNamespace(context.ContainingSymbol, forStatement);
-        if (!AnalyzerGate.IsEngineNamespace(namespaceName))
-        {
-            return;
-        }
-
-        context.ReportDiagnostic(Diagnostic.Create(Rule, forStatement.ForKeyword.GetLocation()));
+        _ = AnalyzerGate.IsEngineNamespace(namespaceName)
+            && AnalyzerGate.Once(() => context.ReportDiagnostic(
+                Diagnostic.Create(Rule, forStatement.ForKeyword.GetLocation())));
     }
 }

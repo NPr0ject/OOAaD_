@@ -1,4 +1,5 @@
 using System.Text.Json;
+using GameEngine.Abstractions;
 
 namespace GameEngine.Serialization;
 
@@ -9,17 +10,12 @@ public static class GameSnapshotDeltaFactory
         ArgumentNullException.ThrowIfNull(from);
         ArgumentNullException.ThrowIfNull(to);
 
-        if (!string.Equals(from.GameId, to.GameId, StringComparison.Ordinal))
-        {
-            throw new InvalidOperationException(
-                $"Cannot create delta between games '{from.GameId}' and '{to.GameId}'.");
-        }
+        GameIdentity.RequireMatch(from.GameId, to.GameId,
+            () => $"Cannot create delta between games '{from.GameId}' and '{to.GameId}'.");
 
-        if (to.Sequence < from.Sequence)
-        {
-            throw new InvalidOperationException(
-                $"Cannot create delta backwards: base sequence {from.Sequence}, target {to.Sequence}.");
-        }
+        Require.That(to.Sequence >= from.Sequence,
+            () => new InvalidOperationException(
+                $"Cannot create delta backwards: base sequence {from.Sequence}, target {to.Sequence}."));
 
         var fromObjects = from.Objects.ToDictionary(item => item.Id, StringComparer.Ordinal);
         var toObjects = to.Objects.ToDictionary(item => item.Id, StringComparer.Ordinal);
@@ -67,23 +63,18 @@ public static class GameSnapshotDeltaFactory
         ArgumentNullException.ThrowIfNull(delta);
         ArgumentNullException.ThrowIfNull(baseSnapshot);
 
-        if (!string.Equals(delta.GameId, baseSnapshot.GameId, StringComparison.Ordinal))
-        {
-            throw new InvalidOperationException("Delta and snapshot belong to different games.");
-        }
+        GameIdentity.RequireMatch(delta.GameId, baseSnapshot.GameId,
+            () => "Delta and snapshot belong to different games.");
 
-        if (!string.Equals(delta.BaseDefinitionHash, baseSnapshot.GameDefinitionHash, StringComparison.Ordinal))
-        {
-            throw new InvalidOperationException(
-                "Delta base definition hash does not match the snapshot.");
-        }
+        Require.That(
+            string.Equals(delta.BaseDefinitionHash, baseSnapshot.GameDefinitionHash, StringComparison.Ordinal),
+            () => new InvalidOperationException(
+                "Delta base definition hash does not match the snapshot."));
 
-        if (delta.BaseSequence != baseSnapshot.Sequence)
-        {
-            throw new InvalidOperationException(
+        Require.That(delta.BaseSequence == baseSnapshot.Sequence,
+            () => new InvalidOperationException(
                 $"Delta base sequence {delta.BaseSequence} does not match snapshot sequence " +
-                $"{baseSnapshot.Sequence}.");
-        }
+                $"{baseSnapshot.Sequence}."));
 
         var objects = baseSnapshot.Objects.ToDictionary(item => item.Id, StringComparer.Ordinal);
 

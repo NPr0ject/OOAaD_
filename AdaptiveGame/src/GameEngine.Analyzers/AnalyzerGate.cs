@@ -42,45 +42,28 @@ internal static class AnalyzerGate
     internal static string GetEnclosingNamespace(ISymbol? containingSymbol, SyntaxNode node)
     {
         // Для using-директив внутри namespace ContainingSymbol — сам символ namespace.
-        if (containingSymbol is INamespaceSymbol namespaceSymbol && !namespaceSymbol.IsGlobalNamespace)
+        var ns = containingSymbol as INamespaceSymbol ?? containingSymbol?.ContainingNamespace;
+        if (ns is { IsGlobalNamespace: false } engineNamespace)
         {
-            return namespaceSymbol.ToDisplayString();
+            return engineNamespace.ToDisplayString();
         }
 
-        var ns = containingSymbol?.ContainingNamespace;
-        if (ns is not null && !ns.IsGlobalNamespace)
-        {
-            return ns.ToDisplayString();
-        }
-
-        var declaration = node.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().FirstOrDefault();
-        if (declaration is not null)
-        {
-            return GetFullNamespaceName(declaration);
-        }
-
-        // using-директивы обычно стоят выше file-scoped namespace: если в файле
-        // ровно одно объявление namespace, считаем его namespace'ом всего файла.
-        if (node.SyntaxTree.GetRoot() is CompilationUnitSyntax root)
-        {
-            var declarations = root.DescendantNodes().OfType<BaseNamespaceDeclarationSyntax>().ToList();
-            if (declarations.Count == 1)
-            {
-                return GetFullNamespaceName(declarations[0]);
-            }
-        }
-
-        return string.Empty;
+        return node.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().FirstOrDefault() is { } declaration
+            ? GetFullNamespaceName(declaration)
+            : GetFileNamespace(node.SyntaxTree);
     }
+
+    // using-директивы обычно стоят выше file-scoped namespace: если в файле
+    // ровно одно объявление namespace, считаем его namespace'ом всего файла.
+    private static string GetFileNamespace(SyntaxTree tree) =>
+        tree.GetRoot() is CompilationUnitSyntax root &&
+        root.DescendantNodes().OfType<BaseNamespaceDeclarationSyntax>().ToList() is { Count: 1 } declarations
+            ? GetFullNamespaceName(declarations[0])
+            : string.Empty;
 
     /// <summary>Namespace начинается с одного из префиксов (по границе сегмента).</summary>
     internal static bool StartsWithAny(string ns, string[] prefixes)
     {
-        if (ns.Length == 0)
-        {
-            return false;
-        }
-
         return prefixes.Any(prefix =>
             string.Equals(ns, prefix, StringComparison.Ordinal) ||
             ns.StartsWith(prefix + ".", StringComparison.Ordinal));
@@ -89,11 +72,6 @@ internal static class AnalyzerGate
     /// <summary>Тестовый код исключён из всех правил.</summary>
     internal static bool IsTestNamespace(string ns)
     {
-        if (ns.Length == 0)
-        {
-            return false;
-        }
-
         return ns.Split('.').Any(segment =>
             segment.EndsWith("Tests", StringComparison.Ordinal) ||
             segment.EndsWith("Test", StringComparison.Ordinal));
@@ -120,14 +98,21 @@ internal static class AnalyzerGate
     internal static string StripGlobalAlias(string? name)
     {
         const string globalPrefix = "global::";
-        if (string.IsNullOrEmpty(name))
-        {
-            return string.Empty;
-        }
-
-        return name!.StartsWith(globalPrefix, StringComparison.Ordinal)
+        name ??= string.Empty;
+        return name.StartsWith(globalPrefix, StringComparison.Ordinal)
             ? name.Substring(globalPrefix.Length)
             : name;
+    }
+
+    /// <summary>
+    /// Действие внутри булевой цепочки: <c>_ = cond && Once(action)</c> — правый
+    /// операнд <c>&amp;&amp;</c> вычисляется только когда условие выполнено, поэтому
+    /// момент исполнения действия совпадает со сторожевым if.
+    /// </summary>
+    internal static bool Once(Action action)
+    {
+        action();
+        return true;
     }
 
     private static string GetFullNamespaceName(BaseNamespaceDeclarationSyntax declaration)

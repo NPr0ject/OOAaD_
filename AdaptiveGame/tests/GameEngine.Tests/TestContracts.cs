@@ -168,10 +168,12 @@ public sealed class RecordingAdapterFactory : IAdapterFactory
         _inner = inner ?? throw new ArgumentNullException(nameof(inner));
 
     public int Created { get; private set; }
+    public Type? LastContract { get; private set; }
 
     public T Create<T>(IGameItem item) where T : class
     {
         Created++;
+        LastContract = typeof(T);
         return _inner.Create<T>(item);
     }
 }

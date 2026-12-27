@@ -21,6 +21,11 @@ public static class GameSnapshotFactory
         IDestroyedObjectSet destroyed = world;
         IMatchmakingState matchmaking = world;
 
+        // Маркер авто-тика — шум живого таймера, а не состояние игры: таймер
+        // не сериализуется, поэтому маркер и его ключ идемпотентности в снимок
+        // не попадают (иначе холодная миграция отвергла бы неизвестную
+        // capability, а после восстановления дедуп заблокировал бы новый тик).
+
         return new GameSnapshot(
             CurrentFormatVersion,
             definition.Id,
@@ -38,8 +43,11 @@ public static class GameSnapshotFactory
             CaptureObjects(objects),
             CaptureDestroyed(destroyed),
             CapturePlayerTeams(matchmaking),
-            session.Queue.KnownIdempotencyKeys.ToArray(),
+            session.Queue.KnownIdempotencyKeys
+                .Where(key => key != GameSession.AutoTickIdempotencyKey)
+                .ToArray(),
             session.Queue.Snapshot()
+                .Where(envelope => envelope.CommandKey != GameSession.AutoTickCommandKey)
                 .Select(envelope => new CommandEnvelopeSnapshot(
                     envelope.Sequence,
                     envelope.ScopeId,
@@ -68,17 +76,41 @@ public static class GameSnapshotFactory
     private static Dictionary<string, string> CapturePlayerTeams(IMatchmakingState matchmaking) =>
         new(matchmaking.PlayerTeams, StringComparer.Ordinal);
 
+    /// <summary>Вид регистрации scope: root-ключи служебные, остальные — capability конкретной игры (находка №20 в docs/solid-review.md).</summary>
+    private static readonly IReadOnlyDictionary<bool, string> ScopeKinds =
+        new Dictionary<bool, string>
+        {
+            // Root scope: служебные ключи инфраструктуры.
+            [true] = ScopeRegistrationKind.Root,
+
+            // Дочерний scope: регистрация capability конкретной игры.
+            [false] = ScopeRegistrationKind.Capability,
+    };
+
     /// <summary>
     /// RNG снимается только с конкретного <see cref="GameWorld"/>: у чужой
     /// реализации мира сериализуемого состояния RNG нет, и снимок остаётся без него.
     /// </summary>
     private static RngSnapshot? CaptureRng(IGameWorld world) =>
-        world is GameWorld concreteWorld
-            ? new RngSnapshot(
-                GameRandom.AlgorithmName,
-                concreteWorld.Random.Seed,
-                concreteWorld.Random.State)
-            : null;
+        RngCaptures[world is GameWorld](world);
+
+    /// <summary>Источник RNG-состояния: конкретный GameWorld даёт снимок RNG, чужая реализация — нет.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<IGameWorld, RngSnapshot?>> RngCaptures =
+        new Dictionary<bool, Func<IGameWorld, RngSnapshot?>>
+        {
+            // Конкретный GameWorld: RNG доступен через собственное свойство.
+            [true] = world =>
+            {
+                var concreteWorld = (GameWorld)world;
+                return new RngSnapshot(
+                    GameRandom.AlgorithmName,
+                    concreteWorld.Random.Seed,
+                    concreteWorld.Random.State);
+            },
+
+            // Чужая реализация: сериализуемого состояния RNG нет.
+            [false] = _ => null,
+        };
 
     private static IReadOnlyList<ScopeInfoSnapshot> CaptureScopes(IScope? scope)
     {
@@ -88,7 +120,7 @@ public static class GameSnapshotFactory
         {
             // Вид регистрации различает служебные ключи root scope и capability
             // конкретной игры (находка №20 в docs/solid-review.md).
-            var kind = scope.IsRoot ? ScopeRegistrationKind.Root : ScopeRegistrationKind.Capability;
+            var kind = ScopeKinds[scope.IsRoot];
             var registrations = scope.RegistrationKeys
                 .OrderBy(key => key, StringComparer.Ordinal)
                 .Select(key => new ScopeRegistrationSnapshot(

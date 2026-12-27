@@ -41,28 +41,17 @@ internal sealed class AdapterMethodDispatcher
         }
 
         var itemMethod = Resolve(item.GetType(), method);
-        if (itemMethod is null)
-        {
-            throw new NotSupportedException(
-                $"Adapter method '{contractType.FullName}.{method.Name}' is not supported. " +
-                "Use a property or add an explicit method handler.");
-        }
-
-        return itemMethod.Invoke(item, args);
+        Require.That(itemMethod is not null, () => new NotSupportedException(
+            $"Adapter method '{contractType.FullName}.{method.Name}' is not supported. " +
+            "Use a property or add an explicit method handler."));
+        return itemMethod!.Invoke(item, args);
     }
 
-    private static MethodInfo? Resolve(Type itemType, MethodInfo contractMethod)
-    {
-        if (MethodCache.TryGetValue((itemType, contractMethod), out var cached))
-        {
-            return cached;
-        }
-
-        var found = FindMethod(itemType, contractMethod);
-        return found is null
-            ? null
+    private static MethodInfo? Resolve(Type itemType, MethodInfo contractMethod) =>
+        MethodCache.TryGetValue((itemType, contractMethod), out var cached) ||
+        FindMethod(itemType, contractMethod) is not MethodInfo found
+            ? cached
             : MethodCache.GetOrAdd((itemType, contractMethod), found);
-    }
 
     private static MethodInfo? FindMethod(Type itemType, MethodInfo contractMethod) =>
         itemType.GetMethod(

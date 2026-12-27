@@ -62,8 +62,6 @@ public static class ScopeIntrospection
         return new ScopesState(
             views,
             map,
-            map.TryGetValue(Environment.CurrentManagedThreadId, out var currentScopeId)
-                ? currentScopeId
-                : GameScopes.Root.Id);
+            map.GetValueOrDefault(Environment.CurrentManagedThreadId) ?? GameScopes.Root.Id);
     }
 }

@@ -56,11 +56,10 @@ public sealed class FireCommand : ICommand
 
         // 2. Торпеда получает скорость по направлению (Weapon.Setup-аналог):
         //    спавн-фабрика уже положила Velocity — зададим точное значение.
-        var torpedo = _objects.Alive().LastOrDefault(item => item.Type == "torpedo");
-        if (torpedo is null)
-        {
-            throw new InvalidOperationException("Torpedo object was not spawned.");
-        }
+        var spawned = _objects.Alive().LastOrDefault(item => item.Type == "torpedo");
+        Require.That(spawned is not null,
+            () => new InvalidOperationException("Torpedo object was not spawned."));
+        var torpedo = spawned!;
 
         var normalized = _direction.Normalized();
         var moving = _adapters.Create<IMovingObject>(torpedo);

@@ -88,22 +88,15 @@ public static class StateSnapshotCopier
         _ => false
     };
 
-    private static object CopyDictionary(IDictionary source)
-    {
-        if (CreateEmptyTarget(source) is not IDictionary target)
+    private static object CopyDictionary(IDictionary source) =>
+        CopyContainer(source, static (original, target) =>
         {
-            return source;
-        }
-
-        var valueType = DictionaryValueType(source.GetType());
-
-        foreach (DictionaryEntry entry in source)
-        {
-            target[entry.Key] = Adapt(Copy(entry.Value), entry.Value, valueType);
-        }
-
-        return target;
-    }
+            var valueType = DictionaryValueType(original.GetType());
+            foreach (DictionaryEntry entry in original)
+            {
+                target[entry.Key] = Adapt(Copy(entry.Value), entry.Value, valueType);
+            }
+        });
 
     private static object CopyArray(Array source)
     {
@@ -112,66 +105,96 @@ public static class StateSnapshotCopier
         var copy = (Array)source.Clone();
         var elementType = source.GetType().GetElementType() ?? typeof(object);
 
-        if (elementType.IsValueType || elementType == typeof(string))
-        {
-            return copy;
-        }
-
-        var index = 0;
-        while (index < source.Length)
+        // Переписываются только элементы ссылочных типов, не строк:
+        // значимые элементы и строки Clone уже скопировал.
+        foreach (var index in Enumerable.Range(0, source.Length)
+            .Where(position =>
+                !elementType.IsValueType &&
+                elementType != typeof(string)))
         {
             copy.SetValue(Copy(source.GetValue(index)), index);
-            index++;
         }
 
         return copy;
     }
 
-    private static object CopyList(IList source)
+    private static object CopyList(IList source) =>
+        CopyContainer(source, static (original, target) =>
+        {
+            var elementType = SequenceElementType(original.GetType());
+            foreach (var item in original)
+            {
+                target.Add(Adapt(Copy(item), item, elementType));
+            }
+        });
+
+    private static T CopyContainer<T>(T source, Action<T, T> copyEntries) where T : class
     {
-        if (CreateEmptyTarget(source) is not IList target)
-        {
-            return source;
-        }
-
-        var elementType = SequenceElementType(source.GetType());
-
-        foreach (var item in source)
-        {
-            target.Add(Adapt(Copy(item), item, elementType));
-        }
-
-        return target;
+        var target = CreateEmptyTarget(source) as T;
+        // Наполнение отложено до появления цели: когда тип воссоздать нельзя,
+        // возвращается исходный контейнер без копирования.
+        new[] { target }
+            .Where(filled => filled is not null)
+            .ToList()
+            .ForEach(filled => copyEntries(source, filled!));
+        return target ?? source;
     }
 
     private static object CopySequence(IEnumerable source)
     {
         var type = source.GetType();
         var elementType = SequenceElementType(type);
-        var addMethod = elementType is null
-            ? null
-            : type.GetMethod(
+        var addMethod = AddMethodLookups[elementType is not null](
+            type, elementType!);
+        var target = EmptyTargets[addMethod is not null](source);
+
+        return SequenceTargets[target is null || addMethod is null](source, target, addMethod, elementType);
+    }
+
+    /// <summary>
+    /// Цель копии последовательности: контейнер с методом <c>Add</c> наполняется
+    /// копиями; ленивая последовательность или контейнер без <c>Add</c>
+    /// материализуется в <c>List&lt;object?&gt;</c> — содержимое копируется,
+    /// исходный тип последовательности не сохраняется.
+    /// </summary>
+    private static readonly IReadOnlyDictionary<bool, Func<IEnumerable, object?, MethodInfo?, Type?, object>> SequenceTargets =
+        new Dictionary<bool, Func<IEnumerable, object?, MethodInfo?, Type?, object>>
+        {
+            // Ленивая последовательность или контейнер без Add: материализация в список.
+            [true] = (source, _, _, _) => source.Cast<object?>().Select(Copy).ToList(),
+
+            // Контейнер с Add: элементы копируются в новый контейнер того же типа.
+            [false] = (source, target, addMethod, elementType) =>
+            {
+                foreach (var item in source)
+                {
+                    addMethod!.Invoke(target!, new[] { Adapt(Copy(item), item, elementType) });
+                }
+
+                return target!;
+            },
+    };
+
+    /// <summary>Метод <c>Add</c> ищется, только когда тип элемента известен.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<Type, Type, MethodInfo?>> AddMethodLookups =
+        new Dictionary<bool, Func<Type, Type, MethodInfo?>>
+        {
+            [true] = (type, elementType) => type.GetMethod(
                 "Add",
                 BindingFlags.Public | BindingFlags.Instance,
                 binder: null,
                 types: new[] { elementType },
-                modifiers: null);
-        var target = addMethod is null ? null : CreateEmptyTarget(source);
+                modifiers: null),
+            [false] = (_, _) => null,
+        };
 
-        if (target is null || addMethod is null)
+    /// <summary>Пустая цель нужна только под метод <c>Add</c>.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<IEnumerable, object?>> EmptyTargets =
+        new Dictionary<bool, Func<IEnumerable, object?>>
         {
-            // Ленивая последовательность или контейнер без Add: содержимое
-            // копируется, исходный тип последовательности не сохраняется.
-            return source.Cast<object?>().Select(Copy).ToList();
-        }
-
-        foreach (var item in source)
-        {
-            addMethod.Invoke(target, new[] { Adapt(Copy(item), item, elementType) });
-        }
-
-        return target;
-    }
+            [true] = source => CreateEmptyTarget(source),
+            [false] = _ => null,
+        };
 
     /// <summary>
     /// Копия значения, пригодная для контейнера с известным типом элемента. Если
@@ -180,9 +203,18 @@ public static class StateSnapshotCopier
     /// контейнера снимок не подменяет молча.
     /// </summary>
     private static object? Adapt(object? copied, object? original, Type? elementType) =>
-        copied is null || elementType is null || elementType.IsInstanceOfType(copied)
-            ? copied
-            : original;
+        AdaptStrategies[
+            copied is not null &&
+            elementType is not null &&
+            !elementType.IsInstanceOfType(copied)](copied, original, elementType);
+
+    private static readonly IReadOnlyDictionary<bool, Func<object?, object?, Type?, object?>> AdaptStrategies =
+        new Dictionary<bool, Func<object?, object?, Type?, object?>>
+        {
+            // копия не подходит по типу — в контейнер пишется оригинал
+            [true] = (_, original, _) => original,
+            [false] = (copied, _, _) => copied,
+        };
 
     /// <summary>
     /// Пустой экземпляр того же типа: для контейнеров с <c>Comparer</c>
@@ -195,22 +227,27 @@ public static class StateSnapshotCopier
         var comparerProperty = type.GetProperty(
             "Comparer",
             BindingFlags.Public | BindingFlags.Instance);
+        var comparer = comparerProperty?.GetValue(source);
 
-        if (comparerProperty is not null)
-        {
-            var comparer = comparerProperty.GetValue(source);
-            var constructor = comparer is null
-                ? null
-                : type.GetConstructor(new[] { comparerProperty.PropertyType });
-
-            if (constructor is not null)
-            {
-                return constructor.Invoke(new[] { comparer });
-            }
-        }
-
-        return type.GetConstructor(Type.EmptyTypes)?.Invoke(null);
+        return ComparerConstructors[
+            comparerProperty is not null &&
+            comparer is not null &&
+            type.GetConstructor(new[] { comparerProperty.PropertyType }) is { }](
+                type,
+                comparerProperty!,
+                comparer)
+            ?? type.GetConstructor(Type.EmptyTypes)?.Invoke(null);
     }
+
+    /// <summary>Компаратор переносится в копию: lookup сохраняет регистрозависимость.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<Type, PropertyInfo, object?, object?>> ComparerConstructors =
+        new Dictionary<bool, Func<Type, PropertyInfo, object?, object?>>
+        {
+            [true] = (type, comparerProperty, comparer) =>
+                type.GetConstructor(new[] { comparerProperty.PropertyType })!
+                    .Invoke(new[] { comparer }),
+            [false] = (_, _, _) => null,
+        };
 
     /// <summary>Тип значения обобщённого словаря (<c>IDictionary&lt;K,V&gt;</c>).</summary>
     private static Type? DictionaryValueType(Type type) =>
@@ -224,13 +261,19 @@ public static class StateSnapshotCopier
 
     /// <summary>Тип элемента последовательности (<c>IEnumerable&lt;T&gt;</c>).</summary>
     private static Type? SequenceElementType(Type type) =>
-        type.IsArray
-            ? type.GetElementType()
-            : type.GetInterfaces()
+        ElementTypeSelectors[type.IsArray](type);
+
+    /// <summary>У массива тип элемента собственный, у последовательностей — из интерфейса.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<Type, Type?>> ElementTypeSelectors =
+        new Dictionary<bool, Func<Type, Type?>>
+        {
+            [true] = type => type.GetElementType(),
+            [false] = type => type.GetInterfaces()
                 .Prepend(type)
                 .Where(candidate =>
                     candidate.IsGenericType &&
                     candidate.GetGenericTypeDefinition() == typeof(IEnumerable<>))
                 .Select(candidate => candidate.GetGenericArguments()[0])
-                .FirstOrDefault();
+                .FirstOrDefault(),
+        };
 }

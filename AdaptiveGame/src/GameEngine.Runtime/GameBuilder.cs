@@ -27,6 +27,7 @@ public sealed class GameBuilder
     private readonly List<IGameRule> _rules = new();
     private string? _behaviorFingerprint;
     private bool _transactionalRules;
+    private bool _deferEvents;
     private IExceptionHandler? _exceptionHandler;
 
     public GameBuilder(
@@ -47,10 +48,9 @@ public sealed class GameBuilder
     public GameBuilder WithTeam(string name)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        if (_teams.Any(team => string.Equals(team.Name, name, StringComparison.Ordinal)))
-        {
-            throw new InvalidOperationException($"Team '{name}' is already defined.");
-        }
+        Require.That(
+            !_teams.Any(team => string.Equals(team.Name, name, StringComparison.Ordinal)),
+            () => new InvalidOperationException($"Team '{name}' is already defined."));
 
         _teams.Add(new TeamDefinition(name));
         return this;
@@ -61,10 +61,9 @@ public sealed class GameBuilder
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentNullException.ThrowIfNull(configure);
 
-        if (_objectTypes.ContainsKey(name))
-        {
-            throw new InvalidOperationException($"Object type '{name}' is already defined.");
-        }
+        Require.That(
+            !_objectTypes.ContainsKey(name),
+            () => new InvalidOperationException($"Object type '{name}' is already defined."));
 
         var builder = new ObjectTypeBuilder(name);
         configure(builder);
@@ -88,17 +87,15 @@ public sealed class GameBuilder
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
         ArgumentException.ThrowIfNullOrWhiteSpace(type);
 
-        if (!_objectTypes.ContainsKey(type))
-        {
-            throw new InvalidOperationException(
-                $"Cannot add object '{id}': object type '{type}' is not defined.");
-        }
+        Require.That(
+            _objectTypes.ContainsKey(type),
+            () => new InvalidOperationException(
+                $"Cannot add object '{id}': object type '{type}' is not defined."));
 
-        if (_initialObjects.Any(initial => string.Equals(initial.Id, id, StringComparison.Ordinal)))
-        {
-            throw new InvalidOperationException(
-                $"Initial object '{id}' is already defined.");
-        }
+        Require.That(
+            !_initialObjects.Any(initial => string.Equals(initial.Id, id, StringComparison.Ordinal)),
+            () => new InvalidOperationException(
+                $"Initial object '{id}' is already defined."));
 
         _initialObjects.Add(new InitialObjectDefinition(
             id,
@@ -118,6 +115,18 @@ public sealed class GameBuilder
     {
         _metricsRegistry = registry ?? throw new ArgumentNullException(nameof(registry));
         return this;
+    }
+
+    /// <summary>
+    /// Проверять исход на этапе правил. Имя входит в отпечаток матча.
+    /// Для уничтожения используйте MarkDestroyedCommand: DestroyObjectCommand
+    /// уже выполняет собственную проверку до этапа правил.
+    /// </summary>
+    public GameBuilder WithWinCondition(string name, IWinCondition condition)
+    {
+        ArgumentNullException.ThrowIfNull(condition);
+        return WithRule(name, context => new CheckWinConditionCommand(
+            context.State, context.Objects, context.Events, condition).Execute());
     }
 
     public GameBuilder WithRule(IGameRule rule)
@@ -153,6 +162,13 @@ public sealed class GameBuilder
     {
         _transactionalRules = true;
         return this;
+    }
+
+    /// <summary>Откат мира и очереди с публикацией событий только после успешного шага.</summary>
+    public GameBuilder WithAtomicSteps()
+    {
+        _deferEvents = true;
+        return WithTransactionalRules();
     }
 
     /// <summary>
@@ -206,15 +222,19 @@ public sealed class GameBuilder
                 .Select(key => new CapabilityDefinition(key, ParameterNames: FindParameterNames(key)))
                 .ToArray(),
             _initialObjects.ToArray(),
-            string.IsNullOrWhiteSpace(behaviorFingerprint) ? null : behaviorFingerprint);
+            new[] { behaviorFingerprint }
+                .Where(fingerprint => !string.IsNullOrWhiteSpace(fingerprint))
+                .Select(fingerprint => (string?)fingerprint)
+                .SingleOrDefault());
 
+        var stepEvents = StepEventSources[_deferEvents](_events);
         var context = new GameCommandContext(
             world,
             world,
             world,
             scope,
             _adapters,
-            _events);
+            stepEvents ?? _events);
         var initialization = new List<ICommand>();
 
         foreach (var key in capabilityKeys)
@@ -253,9 +273,15 @@ public sealed class GameBuilder
             _metricsRegistry,
             _rules,
             _transactionalRules,
-            _exceptionHandler);
+            _exceptionHandler)
+        {
+            StepEvents = stepEvents
+        };
 
-        return new GameBuildResult(definition, world, scope, session, initializationCommand);
+        return new GameBuildResult(definition, world, scope, session, initializationCommand)
+        {
+            ArgumentValidator = (type, key) => FindFactory(type, key)?.Target as ICapabilityArgumentValidator
+        };
     }
 
     public GameBuildResult BuildAndStart()
@@ -265,6 +291,14 @@ public sealed class GameBuilder
         return result;
     }
 
+    /// <summary>Отложенные события шага требуют отдельного буфера на попытку.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<IGameEventSink, StepEventSink?>> StepEventSources =
+        new Dictionary<bool, Func<IGameEventSink, StepEventSink?>>
+        {
+            [true] = events => new StepEventSink(events),
+            [false] = _ => null,
+        };
+
     private ICommand ResolveCapability(
         GameCommandContext context,
         string key,
@@ -272,20 +306,14 @@ public sealed class GameBuilder
     {
         var item = context.RequireItem(arguments.FirstOrDefault());
 
-        if (_globalCapabilities.TryGetValue(key, out var globalFactory))
-        {
-            return globalFactory(context, item, arguments);
-        }
-
-        if (_objectTypes.TryGetValue(item.Type, out var objectType) &&
-            objectType.Capabilities.TryGetValue(key, out var typeFactory))
-        {
-            return typeFactory(context, item, arguments);
-        }
-
-        throw new CommandRejectedException(
+        var factory = FindFactory(item.Type, key) ?? throw new CommandRejectedException(
             $"Capability '{key}' is not defined for object type '{item.Type}'.");
+        return factory(context, item, arguments);
     }
+
+    private CapabilityCommandFactory? FindFactory(string type, string key) =>
+        _globalCapabilities.GetValueOrDefault(key) ??
+        _objectTypes.GetValueOrDefault(type)?.Capabilities.GetValueOrDefault(key);
 
     /// <summary>
     /// Имена и порядок параметров capability, объявленные её фабрикой. Это
@@ -296,21 +324,26 @@ public sealed class GameBuilder
     /// </summary>
     private IReadOnlyList<string>? FindParameterNames(string key)
     {
-        if (_globalCapabilities.TryGetValue(key, out var globalFactory))
-        {
-            return DeclaredParameterNames(globalFactory);
-        }
-
-        return _objectTypes.Values
-            .Where(type => type.Capabilities.ContainsKey(key))
-            .Select(type => DeclaredParameterNames(type.Capabilities[key]))
-            .FirstOrDefault(names => names is not null);
+        var globalFactory = _globalCapabilities.GetValueOrDefault(key);
+        return ParameterNameSources[globalFactory is not null](this, key, globalFactory!);
     }
 
+    /// <summary>Источник объявления параметров capability: глобальная capability приоритетнее capability типа объекта.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<GameBuilder, string, CapabilityCommandFactory, IReadOnlyList<string>?>> ParameterNameSources =
+        new Dictionary<bool, Func<GameBuilder, string, CapabilityCommandFactory, IReadOnlyList<string>?>>
+        {
+            // Глобальная capability: объявление хранит её фабрика.
+            [true] = (_, _, globalFactory) => DeclaredParameterNames(globalFactory),
+
+            // Глобальной нет: первое объявление среди типов объектов с этим ключом.
+            [false] = (builder, key, _) => builder._objectTypes.Values
+                .Where(type => type.Capabilities.ContainsKey(key))
+                .Select(type => DeclaredParameterNames(type.Capabilities[key]))
+                .FirstOrDefault(names => names is not null),
+    };
+
     private static IReadOnlyList<string>? DeclaredParameterNames(CapabilityCommandFactory factory) =>
-        factory.Target is ICapabilityParameterDeclaration declaration
-            ? declaration.ParameterNames
-            : null;
+        (factory.Target as ICapabilityParameterDeclaration)?.ParameterNames;
 
     private IGameItem CreateInitialItem(InitialObjectDefinition initialObject)
     {

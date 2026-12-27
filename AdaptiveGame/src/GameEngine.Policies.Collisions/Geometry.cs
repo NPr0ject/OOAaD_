@@ -1,3 +1,5 @@
+using GameEngine.Abstractions;
+
 namespace GameEngine.Policies.Collisions;
 
 /// <summary>Точка в евклидовой геометрии проверок пересечения.</summary>
@@ -30,10 +32,8 @@ public sealed class Polygon
     {
         ArgumentNullException.ThrowIfNull(vertices);
         Vertices = vertices.ToArray();
-        if (Vertices.Count == 0)
-        {
-            throw new ArgumentException("Polygon must contain at least one vertex.", nameof(vertices));
-        }
+        Require.That(Vertices.Count > 0,
+            () => new ArgumentException("Polygon must contain at least one vertex.", nameof(vertices)));
     }
 
     public IReadOnlyList<GeometryPoint> Vertices { get; }

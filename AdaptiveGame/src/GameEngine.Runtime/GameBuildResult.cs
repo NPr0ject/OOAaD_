@@ -7,4 +7,44 @@ public sealed record GameBuildResult(
     IGameWorld World,
     IScope Scope,
     GameSession Session,
-    ICommand InitializationCommand);
+    ICommand InitializationCommand)
+{
+    internal Func<string, string, ICapabilityArgumentValidator?>? ArgumentValidator { get; init; }
+
+    public string? ValidateArguments(string objectId, string key, IReadOnlyDictionary<string, object?> arguments)
+    {
+        var item = World.Find(objectId);
+        var validator = ArgumentValidatorLookup[item is null](this, item!, key);
+
+        // Null-вердикт валидатора означает «аргументы корректны»; путь без
+        // валидатора — только когда его нет вовсе.
+        return validator is not null
+            ? validator.ValidateArguments(arguments)
+            : MissingArgumentsReasons[arguments.Count == 0](arguments);
+    }
+
+    /// <summary>
+    /// Валидатор объявлен только у объектов с capability: у неизвестного
+    /// объекта его нет, аргументы проверять нечем.
+    /// </summary>
+    private static readonly IReadOnlyDictionary<bool, Func<GameBuildResult, IGameItem, string, ICapabilityArgumentValidator?>> ArgumentValidatorLookup =
+        new Dictionary<bool, Func<GameBuildResult, IGameItem, string, ICapabilityArgumentValidator?>>
+        {
+            // Неизвестный объект: валидатора нет.
+            [true] = (_, _, _) => null,
+
+            // Известный объект: валидатор берётся у типа объекта и ключа команды.
+            [false] = (result, item, key) => result.ArgumentValidator?.Invoke(item.Type, key),
+    };
+
+    /// <summary>
+    /// Валидатора нет: пустые аргументы проходят, непустые отклоняются —
+    /// связывать их не по чему.
+    /// </summary>
+    private static readonly IReadOnlyDictionary<bool, Func<IReadOnlyDictionary<string, object?>, string?>> MissingArgumentsReasons =
+        new Dictionary<bool, Func<IReadOnlyDictionary<string, object?>, string?>>
+        {
+            [true] = _ => null,
+            [false] = _ => "No named arguments declared for this object and command.",
+        };
+}

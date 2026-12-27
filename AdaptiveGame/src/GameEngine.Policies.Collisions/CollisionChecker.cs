@@ -15,21 +15,22 @@ public static class CollisionChecker
         ArgumentNullException.ThrowIfNull(first);
         ArgumentNullException.ThrowIfNull(second);
 
-        var points = new List<GeometryPoint>();
-        foreach (var vertex in first.Vertices)
-        {
-            foreach (var (start, end) in second.Edges())
-            {
-                if (RayIntersectsEdge(new Ray(vertex, velocity), start, end, out var intersection))
-                {
-                    points.Add(intersection);
-                }
-            }
-        }
-
-        return points
+        // Каждый луч из вершины первого полигона проверяется против рёбер
+        // второго: порядок перебора — вершины внешним перечислением.
+        return first.Vertices
+            .SelectMany(vertex => second.Edges(), (vertex, edge) => (Vertex: vertex, Edge: edge))
+            .Select(pair => Intersect(new Ray(pair.Vertex, velocity), pair.Edge.Start, pair.Edge.End))
+            .Where(hit => hit.Hits)
+            .Select(hit => hit.Point)
             .Distinct()
             .ToArray();
+    }
+
+    private static (bool Hits, GeometryPoint Point) Intersect(
+        Ray ray, GeometryPoint edgeStart, GeometryPoint edgeEnd)
+    {
+        var hits = RayIntersectsEdge(ray, edgeStart, edgeEnd, out var intersection);
+        return (hits, intersection);
     }
 
     public static bool RayIntersectsEdge(
@@ -43,21 +44,19 @@ public static class CollisionChecker
 
         var edgeVector = edgeEnd - edgeStart;
         var determinant = GeometryPoint.Cross(ray.Direction, edgeVector);
-        if (Math.Abs(determinant) < 1e-6)
-        {
-            return false;
-        }
-
         var edgeOffset = edgeStart - ray.StartPoint;
         var rayParameter = GeometryPoint.Cross(edgeOffset, edgeVector) / determinant;
         var edgeParameter = GeometryPoint.Cross(edgeOffset, ray.Direction) / determinant;
 
-        if (rayParameter >= 0 && edgeParameter >= 0 && edgeParameter <= 1)
-        {
-            intersection = ray.StartPoint + (rayParameter * ray.Direction);
-            return true;
-        }
-
-        return false;
+        // Вырожденный случай (почти параллельные луч и ребро) отсеивается
+        // первым операндом &&, поэтому параметры вычислять заранее безопасно.
+        var hits = Math.Abs(determinant) >= 1e-6 &&
+                   rayParameter >= 0 &&
+                   edgeParameter >= 0 &&
+                   edgeParameter <= 1;
+        intersection = hits
+            ? ray.StartPoint + (rayParameter * ray.Direction)
+            : new GeometryPoint(0, 0);
+        return hits;
     }
 }

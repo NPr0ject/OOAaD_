@@ -35,12 +35,9 @@ public sealed class DispatchProxyAdapterFactory : IAdapterFactory
         ArgumentException.ThrowIfNullOrWhiteSpace(methodName);
         ArgumentNullException.ThrowIfNull(handler);
 
-        if (!contractType.IsInterface)
-        {
-            throw new ArgumentException(
-                $"Contract must be an interface, got '{contractType.FullName}'.",
-                nameof(contractType));
-        }
+        Require.That(contractType.IsInterface, () => new ArgumentException(
+            $"Contract must be an interface, got '{contractType.FullName}'.",
+            nameof(contractType)));
 
         _methodHandlers[(contractType.FullName!, methodName)] = handler;
     }
@@ -49,11 +46,8 @@ public sealed class DispatchProxyAdapterFactory : IAdapterFactory
     {
         ArgumentNullException.ThrowIfNull(item);
 
-        if (!typeof(T).IsInterface)
-        {
-            throw new NotSupportedException(
-                $"Adapter contract must be an interface, got '{typeof(T).FullName}'.");
-        }
+        Require.That(typeof(T).IsInterface, () => new NotSupportedException(
+            $"Adapter contract must be an interface, got '{typeof(T).FullName}'."));
 
         var proxy = DispatchProxy.Create<T, GameItemAdapterProxy>();
         ((GameItemAdapterProxy)(object)proxy).Initialize(
@@ -69,20 +63,22 @@ public sealed class DispatchProxyAdapterFactory : IAdapterFactory
         string methodName,
         out IAdapterMethodHandler handler)
     {
-        if (_methodHandlers.TryGetValue((contractType.FullName!, methodName), out handler!))
+        // Обработчик ищется по контракту и его базовым интерфейсам: побеждает
+        // первый зарегистрированный в этой цепочке.
+        IReadOnlyDictionary<(string Contract, string Method), IAdapterMethodHandler> handlers =
+            _methodHandlers;
+        var resolved = EnumerateContracts(contractType)
+            .Select(contract => handlers.GetValueOrDefault((contract.FullName!, methodName)))
+            .FirstOrDefault(found => found is not null);
+        handler = resolved!;
+        return resolved is not null;
+    }
+    private static IEnumerable<Type> EnumerateContracts(Type contract)
+    {
+        yield return contract;
+        foreach (var inherited in contract.GetInterfaces())
         {
-            return true;
+            yield return inherited;
         }
-
-        foreach (var contract in contractType.GetInterfaces())
-        {
-            if (_methodHandlers.TryGetValue((contract.FullName!, methodName), out handler!))
-            {
-                return true;
-            }
-        }
-
-        handler = null!;
-        return false;
     }
 }

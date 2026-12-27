@@ -44,16 +44,12 @@ public sealed class GameWorld : IGameWorld, IRestorableWorldState
         _playerTeams[playerId] = team;
     }
 
-    public IGameItem? Find(string id) =>
-        _objects.TryGetValue(id, out var item) ? item : null;
+    public IGameItem? Find(string id) => _objects.GetValueOrDefault(id);
 
     public void Add(IGameItem item)
     {
         ArgumentNullException.ThrowIfNull(item);
-        if (!_objects.TryAdd(item.Id, item))
-        {
-            throw new InvalidOperationException($"Game item '{item.Id}' already exists.");
-        }
+        AddCore(item, id => $"Game item '{id}' already exists.");
     }
 
     public bool Remove(string id)
@@ -71,12 +67,7 @@ public sealed class GameWorld : IGameWorld, IRestorableWorldState
 
     public void MarkDestroyed(string id)
     {
-        if (!_objects.ContainsKey(id))
-        {
-            throw new KeyNotFoundException($"Game item '{id}' does not exist.");
-        }
-
-        _destroyed.Add(id);
+        MarkDestroyedCore(id, missing => new KeyNotFoundException($"Game item '{missing}' does not exist."));
     }
 
     public bool UnmarkDestroyed(string id)
@@ -111,10 +102,9 @@ public sealed class GameWorld : IGameWorld, IRestorableWorldState
         _destroyed.Clear();
         _playerTeams.Clear();
 
-        if (randomState.HasValue)
-        {
-            Random.RestoreState(randomState.Value);
-        }
+        // randomState == null → RNG не трогаем; восстановление собственного
+        // текущего состояния — безопасный no-op (State всегда ненулевой).
+        Random.RestoreState(randomState ?? Random.State);
 
         Status = status;
         MatchmakingStatus = matchmakingStatus;
@@ -125,27 +115,27 @@ public sealed class GameWorld : IGameWorld, IRestorableWorldState
 
         foreach (var item in objects)
         {
-            if (!_objects.TryAdd(item.Id, item))
-            {
-                throw new InvalidOperationException(
-                    $"Snapshot contains duplicate object id '{item.Id}'.");
-            }
+            AddCore(item, id => $"Snapshot contains duplicate object id '{id}'.");
         }
 
         foreach (var id in destroyed)
         {
-            if (!_objects.ContainsKey(id))
-            {
-                throw new InvalidOperationException(
-                    $"Snapshot marks unknown object '{id}' as destroyed.");
-            }
-
-            _destroyed.Add(id);
+            MarkDestroyedCore(id, missing =>
+                new InvalidOperationException($"Snapshot marks unknown object '{missing}' as destroyed."));
         }
 
         foreach (var pair in playerTeams)
         {
             _playerTeams[pair.Key] = pair.Value;
         }
+    }
+
+    private void AddCore(IGameItem item, Func<string, string> error) =>
+        Require.That(_objects.TryAdd(item.Id, item), () => new InvalidOperationException(error(item.Id)));
+
+    private void MarkDestroyedCore(string id, Func<string, Exception> error)
+    {
+        Require.That(_objects.ContainsKey(id), () => error(id));
+        _destroyed.Add(id);
     }
 }

@@ -43,23 +43,26 @@ public sealed class CheckCollisionCommand : ICommand
 
     public void Execute()
     {
-        if (_destroyed.IsDestroyed(_first.Id) || _destroyed.IsDestroyed(_second.Id))
-        {
-            return;
-        }
+        // Уничтоженные объекты столкновения не проверяют.
+        _ = _destroyed.IsDestroyed(_first.Id)
+            || _destroyed.IsDestroyed(_second.Id)
+            || Flow.Once(SearchHit);
+    }
 
+    private void SearchHit()
+    {
         var relative = _positionOf(_first) - _positionOf(_second);
         var hit = _vectors.Any(vector =>
             Math.Abs(vector[0] - relative.X) < 0.5 &&
             Math.Abs(vector[1] - relative.Y) < 0.5);
 
-        if (!hit)
-        {
-            return;
-        }
-
         // Политику «что происходит при столкновении» задаёт вызывающая сторона:
         // ядро движения и правило столкновения не знают игровых сущностей (NFR-04).
+        _ = !hit || Flow.Once(ReportCollision);
+    }
+
+    private void ReportCollision()
+    {
         _onCollision?.Invoke(_first, _second);
         _events.Publish(new GameEvent(
             "CollisionDetected",

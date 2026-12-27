@@ -44,16 +44,5 @@ public sealed class GameCommandContext : ICommandResolver
                 $"Dependency '{key}' did not resolve to {nameof(ICommand)}.");
     }
 
-    public IGameItem RequireItem(object? value)
-    {
-        return value switch
-        {
-            IGameItem item => item,
-            string id => ObjectStore.Find(id)
-                ?? throw new KeyNotFoundException($"Game item '{id}' was not found."),
-            _ => throw new ArgumentException(
-                $"Expected IGameItem or item id, got '{value?.GetType().FullName ?? "null"}'.",
-                nameof(value))
-        };
-    }
+    public IGameItem RequireItem(object? value) => GameItemReference.Resolve(ObjectStore, value);
 }

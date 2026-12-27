@@ -26,16 +26,11 @@ internal sealed class AdapterPropertyDispatcher
     {
         ArgumentNullException.ThrowIfNull(method);
 
-        if (method.IsSpecialName &&
+        var isAccessor = method.IsSpecialName &&
             (method.Name.StartsWith("get_", StringComparison.Ordinal) ||
-             method.Name.StartsWith("set_", StringComparison.Ordinal)))
-        {
-            propertyName = method.Name[4..];
-            return true;
-        }
-
-        propertyName = string.Empty;
-        return false;
+             method.Name.StartsWith("set_", StringComparison.Ordinal));
+        propertyName = isAccessor ? method.Name[4..] : string.Empty;
+        return isAccessor;
     }
 
     public object? Invoke(
@@ -70,38 +65,45 @@ internal sealed class AdapterPropertyDispatcher
         string propertyName,
         object?[] args)
     {
-        var value = args is { Length: > 0 } ? args[0] : null;
+        var value = args.FirstOrDefault();
         WriteWithInheritance(item, contractType, propertyName, value);
     }
 
-    private object? ReadWithInheritance(IGameItem item, Type contractType, string propertyName)
-    {
-        foreach (var key in EnumerateKeys(contractType, propertyName))
-        {
-            if (_reader.TryRead(item, key, out var value))
+    private object? ReadWithInheritance(IGameItem item, Type contractType, string propertyName) =>
+        AccessWithInheritance(contractType, propertyName,
+            (PropertyKey key, out object? value) => _reader.TryRead(item, key, out value),
+            key => _reader.Read(item, key));
+
+    private void WriteWithInheritance(IGameItem item, Type contractType, string propertyName, object? value) =>
+        AccessWithInheritance(contractType, propertyName,
+            (PropertyKey key, out bool handled) => handled = _writer.TryWrite(item, key, value),
+            key =>
             {
-                return value;
-            }
+                _writer.Write(item, key, value);
+                return true;
+            });
+
+    private delegate bool TryAccess<T>(PropertyKey key, out T result);
+
+    private static T AccessWithInheritance<T>(
+        Type contractType, string propertyName, TryAccess<T> tryAccess, Func<PropertyKey, T> fallback)
+    {
+        // Первая стратегия, обработавшая ключ, возвращает результат; если не
+        // обработал никто — fallback по ключу самого контракта.
+        foreach (var (_, result) in EnumerateKeys(contractType, propertyName)
+                     .Select(key => AttemptAccess(tryAccess, key))
+                     .Where(attempt => attempt.Handled))
+        {
+            return result;
         }
 
-        return _reader.Read(item, PropertyKey.For(contractType, propertyName));
+        return fallback(PropertyKey.For(contractType, propertyName));
     }
 
-    private void WriteWithInheritance(
-        IGameItem item,
-        Type contractType,
-        string propertyName,
-        object? value)
+    private static (bool Handled, T Result) AttemptAccess<T>(TryAccess<T> tryAccess, PropertyKey key)
     {
-        foreach (var key in EnumerateKeys(contractType, propertyName))
-        {
-            if (_writer.TryWrite(item, key, value))
-            {
-                return;
-            }
-        }
-
-        _writer.Write(item, PropertyKey.For(contractType, propertyName), value);
+        var handled = tryAccess(key, out var result);
+        return (handled, result);
     }
 
     private static IEnumerable<PropertyKey> EnumerateKeys(Type contractType, string propertyName)

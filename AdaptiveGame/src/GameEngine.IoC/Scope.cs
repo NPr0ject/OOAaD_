@@ -41,11 +41,8 @@ public sealed class Scope : IScope, IRawScope
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
 
-        if (!RegistrationExists(key))
-        {
-            throw new InvalidOperationException(
-                $"Dependency '{key}' is not registered in scope '{Id}' or its parents.");
-        }
+        Require.That(RegistrationExists(key), () => new InvalidOperationException(
+            $"Dependency '{key}' is not registered in scope '{Id}' or its parents."));
 
         // Явная проверка наличия ключа выше нужна, чтобы отсутствие регистрации
         // не подменяло прикладное исключение из тела фабрики: контейнер сообщает
@@ -58,20 +55,18 @@ public sealed class Scope : IScope, IRawScope
 
     private bool RegistrationExists(string key)
     {
+        // Подъём по цепочке: ключ существует, если он найден хотя бы в одном
+        // «сыром» словаре регистраций; scope без словаря просто пропускается.
         var current = (IScope?)this;
-
-        while (current is not null)
+        var exists = false;
+        while (current is not null && !exists)
         {
-            if (current is IRawScope rawScope &&
-                rawScope.Raw is IDictionary<string, Func<object[], object>> registrations &&
-                registrations.ContainsKey(key))
-            {
-                return true;
-            }
-
+            var registrations = (current as IRawScope)?.Raw
+                as IDictionary<string, Func<object[], object>>;
+            exists = registrations is not null && registrations.ContainsKey(key);
             current = current.Parent;
         }
 
-        return false;
+        return exists;
     }
 }

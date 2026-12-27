@@ -24,6 +24,21 @@ internal enum WorkerStopReason
     Immediate = 3
 }
 
+/// <summary>Итог передачи игры другому воркеру внутри работающего сервера.</summary>
+public enum HandoffStatus
+{
+    /// <summary>Игра закреплена за новым воркером, очередь сохранена.</summary>
+    Moved = 0,
+    /// <summary>Игра не прикреплена к серверу.</summary>
+    NotFound = 1,
+    /// <summary>Воркер с таким номером не существует.</summary>
+    UnknownWorker = 2,
+    /// <summary>Игра уже закреплена за этим воркером.</summary>
+    SameWorker = 3,
+    /// <summary>Сервер не в состоянии Running: перенос запрещён.</summary>
+    NotRunning = 4
+}
+
 /// <summary>Операции жизненного цикла сервера.</summary>
 internal enum ServerOperation
 {
@@ -31,6 +46,19 @@ internal enum ServerOperation
     SoftStop = 1,
     Pause = 2,
     Resume = 3
+}
+
+/// <summary>
+/// Один булев шаг для цепочек вместо if-сторожей: выполняет действие и всегда
+/// сообщает об успехе, чтобы условие осталось единственной ветвью.
+/// </summary>
+internal static class Flow
+{
+    internal static bool Once(Action action)
+    {
+        action();
+        return true;
+    }
 }
 
 /// <summary>
@@ -74,21 +102,31 @@ public sealed class GameServer
     private readonly ConcurrentDictionary<string, GameBuildResult> _games = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, int> _placements = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<int, WorkerLoop> _workers = new();
+    // Замки единственного исполнителя для игр без inbox: Handoff и TickGame
+    // держат один и тот же замок, поэтому тик и перенос не пересекаются.
+    private readonly ConcurrentDictionary<string, object> _executors = new(StringComparer.Ordinal);
     private Func<GameServer, GameBuildResult, string, GameBuildResult>? _restartFactory;
+    private readonly IGameScheduler _scheduler;
+    // Курсор кругового перезакрепления игр при уменьшении пула воркеров.
+    private long _rebalanceCursor;
     private ServerState _state = ServerState.Starting;
     private readonly object _stateSync = new();
+    internal IReadOnlyDictionary<string, MatchInbox> Inboxes { get; init; } =
+        new Dictionary<string, MatchInbox>();
 
-    public GameServer(IGameRouter router)
+    public GameServer(IGameRouter router, IGameScheduler? scheduler = null)
     {
         _router = router ?? throw new ArgumentNullException(nameof(router));
-        if (router.WorkerCount > 0)
+        _scheduler = scheduler ?? new RoundRobinScheduler();
+        foreach (var workerId in Enumerable.Range(0, router.WorkerCount))
         {
-            foreach (var workerId in Enumerable.Range(0, router.WorkerCount))
-            {
-                _workers[workerId] = new WorkerLoop(workerId, this);
-            }
+            _workers[workerId] = new WorkerLoop(workerId, this);
         }
     }
+
+    /// <summary>Планировщик порядка обхода игр воркером (конспект: «планировщик —
+    /// определяет, какой игре отдать предпочтение»).</summary>
+    internal IGameScheduler Scheduler => _scheduler;
 
     /// <summary>
     /// Фабрика пересоздания игры при restart: получает снапшот остановленной
@@ -121,11 +159,9 @@ public sealed class GameServer
     {
         lock (_stateSync)
         {
-            if (!ServerStateMachine.CanTransition(operation, _state))
-            {
-                throw new InvalidOperationException($"Cannot {operation.ToString().ToLowerInvariant()} server in state {_state}.");
-            }
-
+            Require.That(ServerStateMachine.CanTransition(operation, _state),
+                () => new InvalidOperationException(
+                    $"Cannot {operation.ToString().ToLowerInvariant()} server in state {_state}."));
             _state = ServerStateMachine.TargetState[operation];
         }
     }
@@ -154,21 +190,76 @@ public sealed class GameServer
         _placements[game.Definition.Id] = workerId;
         MetricsRegistry.Register(game.Session.Metrics);
 
-        if (State == ServerState.Running)
-        {
-            _workers[workerId].Dispatch(game.Definition.Id);
-        }
+        // Работающий сервер сразу будит воркера игры.
+        _ = State == ServerState.Running &&
+            Flow.Once(() => _workers[workerId].Dispatch(game.Definition.Id));
     }
 
     /// <summary>Игра удаляется из реестра (после остановки/снятия).</summary>
-    public bool Detach(string gameId) =>
-        _games.TryRemove(gameId, out var removed)
-            && (MetricsRegistry.Unregister(removed.Session.Metrics.SessionId) | _placements.TryRemove(gameId, out _));
+    public bool Detach(string gameId)
+    {
+        var removed = _games.TryRemove(gameId, out var game);
+        // Замок из _executors есть только у игр без inbox; TryRemove безопасен.
+        _ = removed && _executors.TryRemove(gameId, out _);
+        return removed && (MetricsRegistry.Unregister(game!.Session.Metrics.SessionId)
+            | _placements.TryRemove(gameId, out _));
+    }
+
+    /// <summary>
+    /// Замок единственного исполнителя игры: у матчей с inbox это уже их Gate,
+    /// у остальных игр — собственный замок из <see cref="_executors"/>.
+    /// </summary>
+    internal object ExecutorGate(string gameId) =>
+        Inboxes.GetValueOrDefault(gameId)?.Gate ?? _executors.GetOrAdd(gameId, static _ => new object());
+
+    /// <summary>Номер воркера, за которым закреплена игра; -1, если игра снята.</summary>
+    public int PlacementOf(string gameId) => _placements.GetValueOrDefault(gameId, -1);
+
+    /// <summary>
+    /// Передача игры другому воркеру внутри работающего сервера: закрепляем её
+    /// за целью под замком исполнителя (тик и перенос не пересекаются) и будим
+    /// целевого воркера. Очередь команд не трогается — порядок сохраняется;
+    /// источник пропускает игру по проверке закрепления, поэтому у игры в любой
+    /// момент остаётся один исполнитель.
+    /// </summary>
+    public HandoffStatus Handoff(string gameId, int targetWorkerId)
+    {
+        var target = _workers.GetValueOrDefault(targetWorkerId);
+        var source = _placements.GetValueOrDefault(gameId, -1);
+        return (target, State, source) switch
+        {
+            (null, _, _) => HandoffStatus.UnknownWorker,
+            (_, not ServerState.Running, _) => HandoffStatus.NotRunning,
+            (_, _, -1) => HandoffStatus.NotFound,
+            (_, _, int s) when s == targetWorkerId => HandoffStatus.SameWorker,
+            _ => Relocate(gameId, targetWorkerId, target!),
+        };
+    }
+
+    private HandoffStatus Relocate(string gameId, int targetWorkerId, WorkerLoop target)
+    {
+        lock (ExecutorGate(gameId))
+        {
+            // Повторная проверка под замком: игра могла быть снята или
+            // уже перенесена, пока ждали завершения тика.
+            switch (_placements.GetValueOrDefault(gameId, -1))
+            {
+                case -1:
+                    return HandoffStatus.NotFound;
+                case int current when current == targetWorkerId:
+                    return HandoffStatus.SameWorker;
+            }
+
+            _placements[gameId] = targetWorkerId;
+        }
+
+        target.Dispatch(gameId);
+        return HandoffStatus.Moved;
+    }
 
     public GameMetricsRegistry MetricsRegistry { get; } = new();
 
-    public GameBuildResult? Find(string gameId) =>
-        _games.TryGetValue(gameId, out var game) ? game : null;
+    public GameBuildResult? Find(string gameId) => _games.GetValueOrDefault(gameId);
 
     /// <summary>Мягкий stop: воркеры дорабатывают назначенные игры до опустошения очередей.</summary>
     public void SoftStop()
@@ -177,10 +268,11 @@ public sealed class GameServer
 
         foreach (var game in _games.Values)
         {
-            if (game.World.Status == GameStatus.Running)
-            {
-                game.Session.RequestSoftStop();
-            }
+            // Матч закрывается через inbox; игры без inbox получают мягкий stop.
+            var inbox = Inboxes.GetValueOrDefault(game.Definition.Id);
+            _ = inbox is not null || game.World.Status != GameStatus.Running ||
+                Flow.Once(game.Session.RequestSoftStop);
+            inbox?.Close();
         }
 
         foreach (var worker in _workers.Values)
@@ -202,16 +294,19 @@ public sealed class GameServer
     /// <summary>Жёсткий stop: воркеры прерываются сразу, игры остаются как есть.</summary>
     public void StopNow()
     {
+        bool wasStopped;
         lock (_stateSync)
         {
-            if (_state == ServerState.Stopped)
-            {
-                return;
-            }
-
+            wasStopped = _state == ServerState.Stopped;
             _state = ServerState.Stopped;
         }
 
+        // Повторный StopNow воркеры не трогает: они уже остановлены.
+        _ = wasStopped || Flow.Once(StopWorkers);
+    }
+
+    private void StopWorkers()
+    {
         foreach (var worker in _workers.Values)
         {
             worker.RequestImmediateStop();
@@ -233,13 +328,7 @@ public sealed class GameServer
 
         // Сначала игры уходят в Paused: воркер видит не-Running игры и
         // завершается на следующем проходе, поэтому Join не ждёт таймаута.
-        foreach (var game in _games.Values)
-        {
-            if (game.World.Status == GameStatus.Running)
-            {
-                game.Session.Pause();
-            }
-        }
+        ApplyToGames(GameStatus.Running, static session => session.Pause());
 
         foreach (var worker in _workers.Values)
         {
@@ -261,17 +350,19 @@ public sealed class GameServer
     {
         TransitionOrThrow(ServerOperation.Resume);
 
-        foreach (var game in _games.Values)
-        {
-            if (game.World.Status == GameStatus.Paused)
-            {
-                game.Session.Resume();
-            }
-        }
+        ApplyToGames(GameStatus.Paused, static session => session.Resume());
 
         foreach (var worker in _workers.Values)
         {
             worker.EnsureStarted();
+        }
+    }
+
+    private void ApplyToGames(GameStatus status, Action<GameSession> operation)
+    {
+        foreach (var game in _games.Values.Where(game => game.World.Status == status))
+        {
+            operation(game.Session);
         }
     }
 
@@ -291,10 +382,8 @@ public sealed class GameServer
                 $"Restart factory is not configured; use {nameof(UseRestartFactory)} before restarting.");
 
         GameMigrator.Cold(snapshot, replacement);
-        if (!replacement.Session.IsInitialized)
-        {
-            replacement.Session.Start();
-        }
+        // Неинициализированная после Cold сессия стартует как новая.
+        _ = replacement.Session.IsInitialized || Flow.Once(replacement.Session.Start);
 
         Detach(gameId);
         Attach(replacement);
@@ -308,13 +397,114 @@ public sealed class GameServer
             .Select(worker => worker.Snapshot())
             .ToArray();
 
+    /// <summary>
+    /// Масштабирование пула воркеров (конспект: «нужно увеличивать или
+    /// уменьшать количество потоков»). При росте создаются недостающие воркеры;
+    /// при уменьшении игры удаляемых воркеров перезакрепляются round-robin за
+    /// выжившими безопасно — под замком исполнителя, с повторной проверкой
+    /// закрепления (игру могли уже перенести или снять). Возвращает фактическое
+    /// число воркеров.
+    /// </summary>
+    public int ScaleWorkers(int targetWorkerCount)
+    {
+        Require.That(targetWorkerCount > 0,
+            () => new ArgumentOutOfRangeException(nameof(targetWorkerCount), "Target worker count must be positive."));
+
+        foreach (var workerId in Enumerable.Range(0, targetWorkerCount).Where(id => !_workers.ContainsKey(id)))
+        {
+            var worker = new WorkerLoop(workerId, this);
+            _workers[workerId] = worker;
+            _ = State == ServerState.Running && Flow.Once(worker.EnsureStarted);
+        }
+
+        // Игры, закреплённые за воркерами вне целевого пула (снимок: под замком
+        // исполнителя закрепление перепроверяется для каждой игры).
+        var doomedGames = _placements
+            .Where(pair => pair.Value >= targetWorkerCount)
+            .Select(pair => pair.Key)
+            .ToArray();
+        var survivors = _workers.Keys.Where(id => id < targetWorkerCount).ToArray();
+
+        foreach (var gameId in doomedGames)
+        {
+            var movedTo = -1;
+            lock (ExecutorGate(gameId))
+            {
+                // Повторная проверка под замком: игру могли уже перенести или
+                // снять, пока ждали завершения тика прежнего владельца.
+                _ = _placements.GetValueOrDefault(gameId, -1) < targetWorkerCount ||
+                    Flow.Once(() => movedTo = _placements[gameId] = NextSurvivor(survivors));
+            }
+
+            _ = State == ServerState.Running && movedTo >= 0 &&
+                Flow.Once(() => _workers[movedTo].Dispatch(gameId));
+        }
+
+        foreach (var workerId in _workers.Keys.Where(id => id >= targetWorkerCount).ToArray())
+        {
+            _ = _workers.TryRemove(workerId, out var worker) && worker is not null &&
+                Flow.Once(worker.Shutdown);
+        }
+
+        return _workers.Count;
+    }
+
+    /// <summary>Очередной выживший воркер для кругового перезакрепления.</summary>
+    private int NextSurvivor(IReadOnlyList<int> survivors) =>
+        (int)(Interlocked.Increment(ref _rebalanceCursor) % survivors.Count);
+
+    /// <summary>
+    /// Резервный исполнитель (конспект): перегруженные игры — с длиной очереди
+    /// команд больше <paramref name="queueLimit"/> — переносятся на наименее
+    /// загруженного воркера (минимум закреплённых игр, при равенстве — меньший
+    /// id). Возвращает число реально перемещённых игр.
+    /// </summary>
+    public int RelocateOverloaded(int queueLimit)
+    {
+        Require.That(queueLimit >= 0,
+            () => new ArgumentOutOfRangeException(nameof(queueLimit), "Queue limit must be non-negative."));
+
+        var moved = 0;
+        foreach (var gameId in _games.Values
+            .Where(game => game.Session.Queue.Count > queueLimit)
+            .Select(game => game.Definition.Id)
+            .ToArray())
+        {
+            var target = _workers.Keys
+                .OrderBy(id => _placements.Count(pair => pair.Value == id))
+                .ThenBy(id => id)
+                .First();
+            var source = _placements.GetValueOrDefault(gameId, -1);
+            _ = source == target ||
+                Flow.Once(() => moved += Convert.ToInt32(Handoff(gameId, target) == HandoffStatus.Moved));
+        }
+
+        return moved;
+    }
+
     /// <summary>Один тик игры на текущем потоке с явной установкой scope.</summary>
     internal TickResult TickGame(GameBuildResult game)
     {
-        using (GameEngine.IoC.GameScopes.Enter(game.Scope))
+        lock (ExecutorGate(game.Definition.Id))
         {
-            return game.Session.Tick();
+            using (GameEngine.IoC.GameScopes.Enter(game.Scope))
+            {
+                var inbox = Inboxes.GetValueOrDefault(game.Definition.Id);
+                // Список игр воркер получил до блокировки. За это время
+                // Restart мог уже заменить сессию под тем же ID.
+                TickResult? replaced = null;
+                _ = inbox is not null && !ReferenceEquals(game, inbox.Game) &&
+                    Flow.Once(() => replaced = new TickResult(CommandExecuted: false));
+                return replaced ?? TickHeld(game, inbox);
+            }
         }
+    }
+
+    private static TickResult TickHeld(GameBuildResult game, MatchInbox? inbox)
+    {
+        var result = game.Session.Tick();
+        inbox?.Record(result);
+        return result;
     }
 
     /// <summary>Игры, закреплённые за воркером (акторы этого потока).</summary>
@@ -357,21 +547,22 @@ public sealed class GameServer
         {
             lock (_sync)
             {
-                if (_thread is not null && _thread.IsAlive)
-                {
-                    _wake.Set();
-                    return;
-                }
-
-                _stopReason = WorkerStopReason.None;
                 _wake.Set();
-                _thread = new Thread(Loop)
-                {
-                    IsBackground = true,
-                    Name = $"game-worker-{id}"
-                };
-                _thread.Start();
+                // Повторный вызов не создаёт второй поток.
+                _ = _thread?.IsAlive == true || RestartThread();
             }
+        }
+
+        private bool RestartThread()
+        {
+            _stopReason = WorkerStopReason.None;
+            _thread = new Thread(Loop)
+            {
+                IsBackground = true,
+                Name = $"game-worker-{id}"
+            };
+            _thread.Start();
+            return true;
         }
 
         /// <summary>Пробуждает воркер: он тикает назначенные ему игры.</summary>
@@ -385,10 +576,9 @@ public sealed class GameServer
         {
             lock (_sync)
             {
-                if (_stopReason == WorkerStopReason.None)
-                {
-                    _stopReason = WorkerStopReason.Soft;
-                }
+                // Повторный мягкий stop не понижает уже выставленную причину.
+                _ = _stopReason == WorkerStopReason.None &&
+                    Flow.Once(() => _stopReason = WorkerStopReason.Soft);
             }
 
             _wake.Set();
@@ -406,13 +596,27 @@ public sealed class GameServer
 
         public void RequestPause() => RequestSoftStop();
 
+        /// <summary>
+        /// Остановка воркера при уменьшении пула: немедленный запрос остановки и
+        /// ожидание завершения текущего тика (замок исполнителя уже отпущен).
+        /// </summary>
+        public void Shutdown()
+        {
+            RequestImmediateStop();
+            Join();
+        }
+
         public void Join()
         {
             var thread = _thread;
-            if (thread is not null && thread.IsAlive)
-            {
-                thread.Join(TimeSpan.FromSeconds(30));
-            }
+            // Живой поток ждём с таймаутом; незапущенный или завершённый уже свободен.
+            _ = thread is not { IsAlive: true } || AwaitExit(thread);
+        }
+
+        private static bool AwaitExit(Thread thread)
+        {
+            thread.Join(TimeSpan.FromSeconds(30));
+            return true;
         }
 
         public WorkerSnapshot Snapshot()
@@ -436,60 +640,69 @@ public sealed class GameServer
                     reason = _stopReason;
                 }
 
-                if (reason == WorkerStopReason.Immediate)
+                // Немедленный stop, рабочий такт или проверка тихого выхода —
+                // единая булева цепочка вместо россыпи if-сторожей.
+                if (reason == WorkerStopReason.Immediate ||
+                    TickOwnedGames(out var executedAny) ||
+                    StopRequested())
                 {
                     return;
                 }
 
-                // Один проход: все игры этого воркера, по одному тику каждая.
-                var games = owner.GamesOfWorker(id);
-                var executedAny = false;
-                foreach (var game in games)
+                // Нет выполненных команд — ждём пробуждения или таймаута.
+                _ = executedAny || SleepIdle();
+            }
+        }
+
+        /// <summary>Один проход: все игры этого воркера, по одному тику каждая.
+        /// Возвращает true, когда воркер должен завершиться.</summary>
+        private bool TickOwnedGames(out bool executedAny)
+        {
+            executedAny = false;
+            // Игра могла быть передана другому воркеру после того, как
+            // список был снят: её тикает новый владелец, не мы. Порядок обхода
+            // задаёт планировщик (round-robin: ни одна игра не голодает).
+            foreach (var game in owner.Scheduler.Order(id, owner.GamesOfWorker(id)).Where(game =>
+                owner.PlacementOf(game.Definition.Id) == id &&
+                game.World.Status == GameStatus.Running))
+            {
+                if (owner.State == ServerState.Stopped)
                 {
-                    if (owner.State == ServerState.Stopped)
-                    {
-                        return;
-                    }
-
-                    if (game.World.Status != GameStatus.Running)
-                    {
-                        continue;
-                    }
-
-                    _currentGameId = game.Definition.Id;
-                    try
-                    {
-                        var result = owner.TickGame(game);
-                        Interlocked.Increment(ref _completedCycles);
-                        executedAny |= result.CommandExecuted;
-                    }
-                    finally
-                    {
-                        _currentGameId = null;
-                    }
+                    return true;
                 }
 
-                lock (_sync)
+                _currentGameId = game.Definition.Id;
+                try
                 {
-                    if (_stopReason == WorkerStopReason.Immediate)
-                    {
-                        return;
-                    }
-
-                    // Мягкий stop: выходим, когда ни одна игра воркера не Running —
-                    // сессия сама завершает soft stop на тике с пустой очередью.
-                    if (_stopReason == WorkerStopReason.Soft && owner.AllGamesQuiet(id))
-                    {
-                        return;
-                    }
+                    var result = owner.TickGame(game);
+                    Interlocked.Increment(ref _completedCycles);
+                    executedAny |= result.CommandExecuted;
                 }
-
-                if (!executedAny)
+                finally
                 {
-                    _wake.Wait(TimeSpan.FromMilliseconds(15));
-                    _wake.Reset();
+                    _currentGameId = null;
                 }
             }
+
+            return false;
+        }
+
+        // Мягкий stop: выходим, когда ни одна игра воркера не Running —
+        // сессия сама завершает soft stop на тике с пустой очередью.
+        private bool StopRequested()
+        {
+            lock (_sync)
+            {
+                return _stopReason is WorkerStopReason.Immediate ||
+                    (_stopReason == WorkerStopReason.Soft && owner.AllGamesQuiet(id));
+            }
+        }
+
+        private bool SleepIdle()
+        {
+            _wake.Wait(TimeSpan.FromMilliseconds(15));
+            _wake.Reset();
+            return true;
         }
     }
 }
