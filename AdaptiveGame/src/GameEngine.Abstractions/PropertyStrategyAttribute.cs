@@ -15,12 +15,10 @@ public sealed class PropertyStrategyAttribute : Attribute
         ArgumentException.ThrowIfNullOrWhiteSpace(propertyName);
         ArgumentNullException.ThrowIfNull(strategyType);
 
-        if (!typeof(IReadPropertyStrategy).IsAssignableFrom(strategyType))
-        {
-            throw new ArgumentException(
+        Require.That(typeof(IReadPropertyStrategy).IsAssignableFrom(strategyType),
+            () => new ArgumentException(
                 $"Strategy type '{strategyType}' must implement {typeof(IReadPropertyStrategy)}.",
-                nameof(strategyType));
-        }
+                nameof(strategyType)));
 
         ContractType = contractType;
         PropertyName = propertyName;

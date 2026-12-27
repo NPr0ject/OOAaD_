@@ -14,19 +14,28 @@ public sealed record GameBuildResult(
     public string? ValidateArguments(string objectId, string key, IReadOnlyDictionary<string, object?> arguments)
     {
         var item = World.Find(objectId);
-        var validator = item switch
-        {
-            // Валидатор объявлен только у объектов с capability: у неизвестного
-            // объекта его нет, аргументы проверять нечем.
-            null => null,
-            _ => ArgumentValidator?.Invoke(item.Type, key),
-        };
-        return validator switch
-        {
-            not null => validator.ValidateArguments(arguments),
-            _ => MissingArgumentsReasons[arguments.Count == 0](arguments),
-        };
+        var validator = ArgumentValidatorLookup[item is null](this, item!, key);
+
+        // Null-вердикт валидатора означает «аргументы корректны»; путь без
+        // валидатора — только когда его нет вовсе.
+        return validator is not null
+            ? validator.ValidateArguments(arguments)
+            : MissingArgumentsReasons[arguments.Count == 0](arguments);
     }
+
+    /// <summary>
+    /// Валидатор объявлен только у объектов с capability: у неизвестного
+    /// объекта его нет, аргументы проверять нечем.
+    /// </summary>
+    private static readonly IReadOnlyDictionary<bool, Func<GameBuildResult, IGameItem, string, ICapabilityArgumentValidator?>> ArgumentValidatorLookup =
+        new Dictionary<bool, Func<GameBuildResult, IGameItem, string, ICapabilityArgumentValidator?>>
+        {
+            // Неизвестный объект: валидатора нет.
+            [true] = (_, _, _) => null,
+
+            // Известный объект: валидатор берётся у типа объекта и ключа команды.
+            [false] = (result, item, key) => result.ArgumentValidator?.Invoke(item.Type, key),
+    };
 
     /// <summary>
     /// Валидатора нет: пустые аргументы проходят, непустые отклоняются —

@@ -62,38 +62,40 @@ public static class GameIoC
 
     public static void Initialize()
     {
-        if (_root is not null)
-        {
-            return;
-        }
+        // Быстрый путь без лока: корень уже создан — остальная работа не нужна.
+        _ = _root is not null || Flow.Once(CreateRoot);
+    }
 
+    private static void CreateRoot()
+    {
         lock (InitializationLock)
         {
-            if (_root is not null)
+            // Двойная проверка внутри лока: корень мог создать параллельный поток.
+            _ = _root is not null || Flow.Once(CreateRootUnderLock);
+        }
+    }
+
+    private static void CreateRootUnderLock()
+    {
+        using (WriteScopeLock())
+        {
+            // Инфраструктура scopes: IoC.Register, IoC.Scope.Current и т.д.
+            new InitCommand().Execute();
+
+            // Забираем root, созданный преподавательским InitCommand, и
+            // переносим его регистрации в наш Scope-адаптер.
+            var internalRoot = (IDictionary<string, Func<object[], object>>)
+                App.Ioc.Resolve<object>("IoC.Scope.Current");
+            _internalRoot = internalRoot;
+
+            var root = new Scope("root", parent: null, isRoot: true);
+            foreach (var registration in internalRoot)
             {
-                return;
+                root.Registrations[registration.Key] = registration.Value;
             }
 
-            using (WriteScopeLock())
-            {
-                // Инфраструктура scopes: IoC.Register, IoC.Scope.Current и т.д.
-                new InitCommand().Execute();
-
-                // Забираем root, созданный преподавательским InitCommand, и
-                // переносим его регистрации в наш Scope-адаптер.
-                var internalRoot = (IDictionary<string, Func<object[], object>>)
-                    App.Ioc.Resolve<object>("IoC.Scope.Current");
-                _internalRoot = internalRoot;
-
-                var root = new Scope("root", parent: null, isRoot: true);
-                foreach (var registration in internalRoot)
-                {
-                    root.Registrations[registration.Key] = registration.Value;
-                }
-
-                GameScopes.CurrentSetCore(root);
-                _root = root;
-            }
+            GameScopes.CurrentSetCore(root);
+            _root = root;
         }
     }
 
@@ -161,10 +163,12 @@ public static class GameIoC
     {
         ArgumentNullException.ThrowIfNull(scope);
 
-        if (scope is IRawScope rawScope && rawScope.Raw is not null)
-        {
-            ScopesByRaw[rawScope.Raw] = scope;
-        }
+        var rawScope = scope as IRawScope;
+
+        // Словарь Raw есть не у всех реализаций IScope: без него запоминать
+        // нечего — FindKnownScope найдёт scope напрямую.
+        _ = rawScope is not null && rawScope.Raw is not null
+            && Flow.Once(() => ScopesByRaw[rawScope.Raw] = scope);
     }
 
     internal static IScope? FindKnownScope(object raw) =>
@@ -172,11 +176,14 @@ public static class GameIoC
 
     private static void EnsureThreadScope()
     {
-        if (_internalRoot is not null && _root is { } root &&
-            ReferenceEquals(App.Ioc.Resolve<object>("IoC.Scope.Current"), _internalRoot))
-        {
-            GameScopes.CurrentSetCore(root);
-        }
+        var root = _root;
+
+        // ThreadLocal преподавателя пуст на новом потоке: если текущий scope
+        // контейнера — наш внутренний root, ставим Scope-адаптер этого потока.
+        _ = _internalRoot is not null
+            && root is not null
+            && ReferenceEquals(App.Ioc.Resolve<object>("IoC.Scope.Current"), _internalRoot)
+            && Flow.Once(() => GameScopes.CurrentSetCore(root));
     }
 
     /// <summary>
@@ -194,25 +201,21 @@ public static class GameIoC
     private static (Func<object[], object>? Factory, bool ScopeChainIsKnown)
         SearchChain(IScope current, string key)
     {
-        while (current is not null)
+        // Подъём по цепочке scope: scope без «сырого» словаря регистраций
+        // делает цепочку неизвестной; в остальных словарях ключ ищется в
+        // порядке подъёма, и найденная фабрика прекращает обход.
+        Func<object[], object>? factory = null;
+        var known = true;
+        while (current is not null && factory is null && known)
         {
-            if (current is not IRawScope
-                {
-                    Raw: IDictionary<string, Func<object[], object>> registrations
-                })
-            {
-                return (null, false);
-            }
-
-            if (registrations.TryGetValue(key, out var factory))
-            {
-                return (factory, true);
-            }
-
-            current = current.Parent;
+            var registrations = (current as IRawScope)?.Raw
+                as IDictionary<string, Func<object[], object>>;
+            known = registrations is not null;
+            _ = registrations is null || registrations.TryGetValue(key, out factory);
+            current = current.Parent!;
         }
 
-        return (null, true);
+        return (factory, known);
     }
 
     private static T InvokeFactory<T>(Func<object[], object> factory, object[] args)
@@ -290,13 +293,11 @@ public static class GameIoC
 
         public void Dispose()
         {
-            if (_disposed)
-            {
-                return;
-            }
-
+            var wasDisposed = _disposed;
             _disposed = true;
-            exit();
+
+            // Повторный Dispose не вызывает exit второй раз.
+            _ = wasDisposed || Flow.Once(exit);
         }
     }
 }

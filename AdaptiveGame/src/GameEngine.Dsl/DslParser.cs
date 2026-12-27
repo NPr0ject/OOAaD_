@@ -35,6 +35,30 @@ public sealed class DslParser
             new StatementRule("destroy", (p, line) => new DslDestroyStatement(p.ParseExpression(), line)),
         };
 
+    // Таблица primary-выражений: dispatch по виду токена вместо switch.
+    private static readonly IReadOnlyDictionary<DslTokenKind, Func<DslParser, DslToken, DslExpression>> PrimaryExpressions =
+        new Dictionary<DslTokenKind, Func<DslParser, DslToken, DslExpression>>
+        {
+            [DslTokenKind.Number] = ReadLiteral,
+            [DslTokenKind.String] = ReadLiteral,
+            [DslTokenKind.LParen] = (parser, token) => parser.ParseParenthesized(token),
+            [DslTokenKind.Identifier] = (parser, _) => parser.ParseIdentifierExpression()
+        };
+
+    private static DslExpression ReadLiteral(DslParser parser, DslToken token)
+    {
+        parser.Advance();
+        return new DslLiteral(token.Value, token.Line);
+    }
+
+    // Литеральные константы языка: имя → значение.
+    private static readonly IReadOnlyDictionary<string, bool?> LiteralKeywords =
+        new Dictionary<string, bool?>
+        {
+            ["true"] = true,
+            ["false"] = false
+        };
+
     private readonly IReadOnlyList<DslToken> _tokens;
     private int _index;
 
@@ -79,12 +103,10 @@ public sealed class DslParser
 
     private DslGame Build()
     {
-        if (string.IsNullOrWhiteSpace(_gameName))
-        {
-            throw new DslParseException("Game declaration 'game \"Name\"' is required.");
-        }
+        Require.That(!string.IsNullOrWhiteSpace(_gameName),
+            () => new DslParseException("Game declaration 'game \"Name\"' is required."));
 
-        return new DslGame(_gameName, _teams, _interfaces, _objects, _commands, _capabilities, _initialObjects);
+        return new DslGame(_gameName!, _teams, _interfaces, _objects, _commands, _capabilities, _initialObjects);
     }
 
     private void ParseGameName()
@@ -117,14 +139,7 @@ public sealed class DslParser
         var name = ParseQualifiedName("Expected object name.");
         var implements = new List<string>();
 
-        if (MatchWord("implements"))
-        {
-            do
-            {
-                implements.Add(ParseQualifiedName("Expected interface name after 'implements'."));
-            }
-            while (Match(DslTokenKind.Comma));
-        }
+        _ = MatchWord("implements") && ParseImplements(implements);
 
         Expect(DslTokenKind.LBrace, "Expected '{' after object header.");
 
@@ -139,6 +154,17 @@ public sealed class DslParser
 
         Expect(DslTokenKind.RBrace, "Expected '}' after object body.");
         return new DslObject(name, implements, team, properties, line);
+    }
+
+    private bool ParseImplements(List<string> implements)
+    {
+        do
+        {
+            implements.Add(ParseQualifiedName("Expected interface name after 'implements'."));
+        }
+        while (Match(DslTokenKind.Comma));
+
+        return true;
     }
 
     private void ParseMembers(List<DslProperty> properties, string keyword, Action parseMember, string error)
@@ -192,11 +218,16 @@ public sealed class DslParser
         var name = ExpectIdentifier($"Expected {kind} name.").Text;
         Expect(DslTokenKind.Colon, $"Expected ':' after {kind} name.");
         var typeName = ParseQualifiedName($"Expected {kind} type.");
+
+        // Значение по умолчанию разбирается только после «=».
         DslExpression? defaultValue = null;
-        if (Match(DslTokenKind.Assign))
+        bool ParseDefaultValue()
         {
             defaultValue = ParseExpression();
+            return true;
         }
+
+        _ = Match(DslTokenKind.Assign) && ParseDefaultValue();
 
         return create(name, typeName, defaultValue, line);
     }
@@ -267,14 +298,26 @@ public sealed class DslParser
         }
 
         var expression = ParseExpression();
-        if (Match(DslTokenKind.Assign))
+
+        // Присваивание разбирается после «=», вызов команды — после идентификатора с «(... )».
+        DslStatement statement;
+        bool ParseAssignment(out DslStatement parsed)
         {
-            return new DslAssignmentStatement(expression, ParseExpression(), line);
+            parsed = new DslAssignmentStatement(expression, ParseExpression(), line);
+            return true;
         }
 
-        return expression is DslCallExpression call
-            ? new DslCallStatement(call.Name, call.Arguments, line)
-            : throw Error(Current, "Expected assignment or command call.");
+        bool ParseCallStatement(out DslStatement parsed)
+        {
+            var call = expression as DslCallExpression;
+            Require.That(call is not null, () => Error(Current, "Expected assignment or command call."));
+            parsed = new DslCallStatement(call!.Name, call.Arguments, line);
+            return true;
+        }
+
+        _ = Match(DslTokenKind.Assign) && ParseAssignment(out statement)
+            || ParseCallStatement(out statement);
+        return statement;
     }
 
     private DslIfStatement ParseIfStatement(int line)
@@ -284,13 +327,17 @@ public sealed class DslParser
         var then = ParseStatements();
         Expect(DslTokenKind.RBrace, "Expected '}' after if body.");
 
+        // Ветвь else разбирается только после ключевого слова.
         IReadOnlyList<DslStatement> otherwise = Array.Empty<DslStatement>();
-        if (MatchWord("else"))
+        bool ParseElseBody()
         {
             Expect(DslTokenKind.LBrace, "Expected '{' after else.");
             otherwise = ParseStatements();
             Expect(DslTokenKind.RBrace, "Expected '}' after else body.");
+            return true;
         }
+
+        _ = MatchWord("else") && ParseElseBody();
 
         return new DslIfStatement(condition, then, otherwise, line);
     }
@@ -389,45 +436,52 @@ public sealed class DslParser
 
     private DslExpression ParseUnary()
     {
-        if (Match(DslTokenKind.Bang) || Match(DslTokenKind.Minus) || Match(DslTokenKind.Plus))
+        // Унарный оператор разбирается только если один из них совпал.
+        DslExpression? unary = null;
+        bool ParseUnaryOperator(out DslExpression? expression)
         {
             var token = Previous;
-            return new DslUnaryExpression(token.Text, ParseUnary(), token.Line);
+            expression = new DslUnaryExpression(token.Text, ParseUnary(), token.Line);
+            return true;
         }
 
-        return ParsePrimary();
+        _ = (Match(DslTokenKind.Bang) || Match(DslTokenKind.Minus) || Match(DslTokenKind.Plus)) &&
+            ParseUnaryOperator(out unary);
+
+        return unary ?? ParsePrimary();
     }
 
     private DslExpression ParsePrimary()
     {
         var token = Current;
-        switch (token.Kind)
-        {
-            case DslTokenKind.Number or DslTokenKind.String:
-                Advance();
-                return new DslLiteral(token.Value, token.Line);
-            case DslTokenKind.LParen:
-                return ParseParenthesized(token);
-            case DslTokenKind.Identifier:
-                return ParseIdentifierExpression();
-        }
-
-        throw Error(token, $"Unexpected token '{token.Text}' in expression.");
+        return PrimaryExpressions.ValueOr(token.Kind, () => Error(token, $"Unexpected token '{token.Text}' in expression."))(
+            this, token);
     }
 
     private DslExpression ParseParenthesized(DslToken token)
     {
         Advance();
         var first = ParseExpression();
-        if (Match(DslTokenKind.Comma))
+
+        // Векторный литерал разбирается только после запятой.
+        DslExpression? vector = null;
+        bool ParseVectorLiteral(out DslExpression? parsed)
         {
             var second = ParseExpression();
             Expect(DslTokenKind.RParen, "Expected ')' after vector literal.");
-            return new DslVectorExpression(new[] { first, second }, token.Line);
+            parsed = new DslVectorExpression(new[] { first, second }, token.Line);
+            return true;
         }
 
-        Expect(DslTokenKind.RParen, "Expected ')' after expression.");
-        return first;
+        // Закрывающая скобка одиночного выражения читается после него самого.
+        bool ExpectSingleClosing()
+        {
+            Expect(DslTokenKind.RParen, "Expected ')' after expression.");
+            return true;
+        }
+
+        _ = Match(DslTokenKind.Comma) && ParseVectorLiteral(out vector) || ExpectSingleClosing();
+        return vector ?? first;
     }
 
     private DslExpression ParseIdentifierExpression()
@@ -436,17 +490,14 @@ public sealed class DslParser
         Advance();
         var name = token.Text;
 
-        if (name is "true" or "false")
+        // «true» и «false» — литералы; вызов отличаем по «(»; остальное — идентификатор.
+        DslExpression expression = name switch
         {
-            return new DslLiteral(name == "true", token.Line);
-        }
+            _ when LiteralKeywords.TryGetValue(name, out var literal) => new DslLiteral(literal!.Value, token.Line),
+            _ when Check(DslTokenKind.LParen) => new DslCallExpression(name, ParseArguments(), token.Line),
+            _ => new DslIdentifier(name, token.Line)
+        };
 
-        if (Check(DslTokenKind.LParen))
-        {
-            return new DslCallExpression(name, ParseArguments(), token.Line);
-        }
-
-        DslExpression expression = new DslIdentifier(name, token.Line);
         while (Match(DslTokenKind.Dot))
         {
             var member = ExpectIdentifier("Expected member name after '.'.").Text;
@@ -462,17 +513,20 @@ public sealed class DslParser
     {
         Expect(DslTokenKind.LParen, $"Expected '(' before {kind}.");
         var items = new List<T>();
-        if (!Check(DslTokenKind.RParen))
-        {
-            do
-            {
-                items.Add(parseElement());
-            }
-            while (Match(DslTokenKind.Comma));
-        }
-
+        _ = !Check(DslTokenKind.RParen) && ParseElements(items, parseElement);
         Expect(DslTokenKind.RParen, $"Expected ')' after {kind}.");
         return items;
+    }
+
+    private bool ParseElements<T>(List<T> items, Func<T> parseElement)
+    {
+        do
+        {
+            items.Add(parseElement());
+        }
+        while (Match(DslTokenKind.Comma));
+
+        return true;
     }
 
     private void SkipSemicolons()
@@ -488,13 +542,10 @@ public sealed class DslParser
 
     private bool Check(DslTokenKind kind) => Current.Kind == kind;
 
-    private bool Match(DslTokenKind kind)
-    {
-        if (!Check(kind))
-        {
-            return false;
-        }
+    private bool Match(DslTokenKind kind) => Check(kind) && TryAdvance();
 
+    private bool TryAdvance()
+    {
         Advance();
         return true;
     }
@@ -507,21 +558,14 @@ public sealed class DslParser
 
     private DslToken Advance()
     {
-        if (Current.Kind != DslTokenKind.EndOfFile)
-        {
-            _index++;
-        }
-
+        // В конце файла позиция не сдвигается: Current и Previous остаются на месте.
+        _index += Convert.ToInt32(Current.Kind != DslTokenKind.EndOfFile);
         return Previous;
     }
 
     private DslToken Expect(DslTokenKind kind, string message)
     {
-        if (!Check(kind))
-        {
-            throw Error(Current, message);
-        }
-
+        Require.That(Check(kind), () => Error(Current, message));
         return Advance();
     }
 

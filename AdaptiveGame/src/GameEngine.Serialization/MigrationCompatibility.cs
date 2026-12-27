@@ -13,11 +13,33 @@ public static class MigrationCompatibility
         ArgumentNullException.ThrowIfNull(snapshot);
         ArgumentNullException.ThrowIfNull(target);
 
-        if (string.Equals(snapshot.GameDefinitionHash, target.Hash, StringComparison.Ordinal))
-        {
-            return;
-        }
+        // Идентичные определения совместимы в любом режиме: проверки не нужны.
+        CompatibilityChecks[string.Equals(
+            snapshot.GameDefinitionHash, target.Hash, StringComparison.Ordinal)](
+                snapshot, target, mode, options);
+    }
 
+    /// <summary>
+    /// Проверка совместимости: совпадающие хеши определений принимаются без
+    /// проверок; разные определения допустимы только в холодной миграции с
+    /// аддитивным изменением.
+    /// </summary>
+    private static readonly IReadOnlyDictionary<bool, Action<GameSnapshot, GameDefinition, MigrationMode, MigrationOptions?>> CompatibilityChecks =
+        new Dictionary<bool, Action<GameSnapshot, GameDefinition, MigrationMode, MigrationOptions?>>
+        {
+            // Хеши определений совпадают: определения совместимы в любом режиме.
+            [true] = (_, _, _, _) => { },
+
+            // Определения различаются: холодная миграция с аддитивным изменением.
+            [false] = EnsureAdditiveCompatible,
+        };
+
+    private static void EnsureAdditiveCompatible(
+        GameSnapshot snapshot,
+        GameDefinition target,
+        MigrationMode mode,
+        MigrationOptions? options)
+    {
         Require.That(mode != MigrationMode.Hot,
             () => new NotSupportedException(
                 "Hot migration requires an identical game definition hash. " +

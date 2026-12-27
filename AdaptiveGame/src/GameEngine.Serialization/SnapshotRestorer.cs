@@ -40,13 +40,7 @@ public static class SnapshotRestorer
 
         // Target can be built with Build() without Start(). Cold migration must
         // recreate capability registrations before queued commands are resolved.
-        if (!session.IsInitialized)
-        {
-            Require.That(state.Status is GameStatus.Created or GameStatus.Lobby,
-                () => new InvalidOperationException(
-                    $"Cannot initialize target session with status {state.Status}."));
-            session.Start();
-        }
+        InitializationSteps[session.IsInitialized](session, state);
 
         var objects = snapshot.Objects
             .Select(item => CreateGameItem(item, session.Definition))
@@ -71,6 +65,27 @@ public static class SnapshotRestorer
         session.MarkInitialized();
         session.SynchronizeMetrics();
     }
+
+    /// <summary>
+    /// Инициализация целевой сессии перед восстановлением: неинициализированная
+    /// сессия стартует, уже инициализированная остаётся как есть.
+    /// </summary>
+    private static readonly IReadOnlyDictionary<bool, Action<GameSession, IGameState>> InitializationSteps =
+        new Dictionary<bool, Action<GameSession, IGameState>>
+        {
+            // Сессия уже инициализирована: повторный Start не требуется.
+            [true] = (_, _) => { },
+
+            // Target can be built with Build() without Start(). Cold migration must
+            // recreate capability registrations before queued commands are resolved.
+            [false] = (session, state) =>
+            {
+                Require.That(state.Status is GameStatus.Created or GameStatus.Lobby,
+                    () => new InvalidOperationException(
+                        $"Cannot initialize target session with status {state.Status}."));
+                session.Start();
+            },
+        };
 
     private static GameItem CreateGameItem(
         GameItemSnapshot snapshot,

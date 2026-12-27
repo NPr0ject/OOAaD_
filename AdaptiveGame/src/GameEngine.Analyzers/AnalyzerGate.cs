@@ -104,6 +104,17 @@ internal static class AnalyzerGate
             : name;
     }
 
+    /// <summary>
+    /// Действие внутри булевой цепочки: <c>_ = cond && Once(action)</c> — правый
+    /// операнд <c>&amp;&amp;</c> вычисляется только когда условие выполнено, поэтому
+    /// момент исполнения действия совпадает со сторожевым if.
+    /// </summary>
+    internal static bool Once(Action action)
+    {
+        action();
+        return true;
+    }
+
     private static string GetFullNamespaceName(BaseNamespaceDeclarationSyntax declaration)
     {
         var parts = new List<string>();

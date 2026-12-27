@@ -41,9 +41,10 @@ internal sealed class MatchInbox
         lock (Gate)
         {
             var previous = Game.Session;
-            return Game.World.Status == GameStatus.Running && previous.Queue.Count == 0
-                ? RestartCore(server, previous)
-                : RestartStatus.Conflict;
+            RestartStatus? restarted = null;
+            _ = Game.World.Status == GameStatus.Running && previous.Queue.Count == 0 &&
+                Flow.Once(() => restarted = RestartCore(server, previous));
+            return restarted ?? RestartStatus.Conflict;
         }
     }
 
@@ -104,11 +105,14 @@ internal sealed class MatchInbox
             ?? new Dictionary<string, object?>(StringComparer.Ordinal);
         var error = Game.ValidateArguments(command.ObjectId, command.Key, arguments);
         // Валидация DSL и резервирование objectId не проходят вместе.
-        return error is not null || !arguments.TryAdd("objectId", command.ObjectId)
-            ? new MatchReceipt(EnqueueStatus.RejectedInvalid, null)
-                { Error = error ?? "Reserved argument 'objectId'." }
-            : EnqueueAndRecord(command, arguments);
+        MatchReceipt? rejected = null;
+        _ = (error is not null || !arguments.TryAdd("objectId", command.ObjectId)) &&
+            Flow.Once(() => rejected = Reject(error ?? "Reserved argument 'objectId'."));
+        return rejected ?? EnqueueAndRecord(command, arguments);
     }
+
+    private static MatchReceipt Reject(string error) =>
+        new(EnqueueStatus.RejectedInvalid, null) { Error = error };
 
     private MatchReceipt? EnqueueAndRecord(MatchCommand command, Dictionary<string, object?> arguments)
     {
@@ -131,9 +135,10 @@ internal sealed class MatchInbox
         {
             var outcome = _history.GetValueOrDefault(sequence);
             // Матч мог завершиться на предыдущей команде, пока эта ждала в очереди.
-            return outcome is { Status: "Accepted" } && Game.World.Status != GameStatus.Running
-                ? outcome with { Status = "NotExecuted", Tick = Game.World.Tick }
-                : outcome;
+            _ = outcome is { Status: "Accepted" } && Game.World.Status != GameStatus.Running &&
+                Flow.Once(() => outcome = outcome with
+                    { Status = "NotExecuted", Tick = Game.World.Tick });
+            return outcome;
         }
     }
 
@@ -152,7 +157,8 @@ internal sealed class MatchInbox
             _ => "Failed"
         };
         var id = envelope.Arguments.GetValueOrDefault("objectId") as string;
-        var item = id is null ? null : Game.World.Find(id);
+        IGameItem? item = null;
+        _ = id is { } objectId && Flow.Once(() => item = Game.World.Find(objectId));
         var properties = item?.Properties
             .Where(pair => pair.Value is string or bool or int or long or double or Vector2 or Angle)
             .ToFrozenDictionary();

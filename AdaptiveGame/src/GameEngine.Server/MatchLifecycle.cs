@@ -71,17 +71,19 @@ public sealed class MatchLifecycle : IMatchEndpoint, IDisposable
             Require.That(_closing == 0 && pair.RulesHash == profile.Hash && pair.First != pair.Second,
                 () => new InvalidOperationException("Lobby cannot start with this profile."));
             var id = $"lobby-{pair.Id}";
-            while (_matches.TryGetValue(id, out var existing))
+            while (_matches.TryGetValue(id, out var existing) && existing.Players is null)
             {
-                if (existing.Players is not null)
-                {
-                    Require.That(existing.Players == pair,
-                        () => new InvalidOperationException("Match ID in use."));
-                    return id;
-                }
-
                 // Имя файла демонстрации может совпасть с номером лобби.
                 id = "_" + id;
+            }
+
+            // Повторный запуск того же лобби возвращает существующий ID:
+            // новая регистрация не выполняется, TryAdd на занятый ID упал бы.
+            if (_matches.TryGetValue(id, out var claimed))
+            {
+                Require.That(claimed.Players == pair,
+                    () => new InvalidOperationException("Match ID in use."));
+                return id;
             }
             var inbox = new MatchInbox(events => create(id, events), pair, game =>
             {
@@ -105,10 +107,13 @@ public sealed class MatchLifecycle : IMatchEndpoint, IDisposable
         }
     }
 
-    private GameDefinition RequireProfile(string profileId) =>
-        _matches.TryGetValue(profileId, out var inbox) && inbox.Players is null
-            ? inbox.Game.Definition
-            : throw new InvalidOperationException("Unknown lobby profile.");
+    private GameDefinition RequireProfile(string profileId)
+    {
+        GameDefinition? profile = null;
+        _ = _matches.TryGetValue(profileId, out var inbox) && inbox.Players is null &&
+            Flow.Once(() => profile = inbox.Game.Definition);
+        return profile ?? throw new InvalidOperationException("Unknown lobby profile.");
+    }
 
     private static bool MatchesProfile(GameDefinition candidate, GameDefinition profile)
     {
@@ -136,13 +141,14 @@ public sealed class MatchLifecycle : IMatchEndpoint, IDisposable
     public MatchReceipt? Submit(string matchId, MatchCommand command, string? accountId = null)
     {
         var inbox = _server.Inboxes.GetValueOrDefault(matchId);
-        return inbox is null
-            ? null
-            : SubmitHeld(inbox, command, accountId);
+        MatchReceipt? receipt = null;
+        _ = inbox is not null && Flow.Once(() => receipt = SubmitHeld(inbox, command, accountId));
+        return receipt;
     }
 
     // Закрытие сервера проверяется уже под замком матча: команда либо
-    // успевает встать в очередь, либо получает отказ.
+    // успевает встать в очередь, либо получает отказ. Открытый матч отвечает
+    // как есть, включая null (нет права управления — 404 на HTTP-слое).
     private MatchReceipt? SubmitHeld(MatchInbox inbox, MatchCommand command, string? accountId)
     {
         lock (inbox.Gate)
@@ -164,9 +170,9 @@ public sealed class MatchLifecycle : IMatchEndpoint, IDisposable
     {
         lock (_lifecycle)
         {
-            return _closing != 0
-                ? HandoffStatus.NotRunning
-                : _server.Handoff(matchId, workerId);
+            HandoffStatus? status = null;
+            _ = _closing == 0 && Flow.Once(() => status = _server.Handoff(matchId, workerId));
+            return status ?? HandoffStatus.NotRunning;
         }
     }
 
@@ -178,9 +184,11 @@ public sealed class MatchLifecycle : IMatchEndpoint, IDisposable
         // SoftStop не должен обходить реестр между Detach и Attach.
         lock (_lifecycle)
         {
-            return _closing != 0
-                ? RestartStatus.Conflict
-                : _server.Inboxes.GetValueOrDefault(matchId)?.Restart(_server) ?? RestartStatus.NotFound;
+            RestartStatus? status = null;
+            _ = _closing != 0 || Flow.Once(() =>
+                status = _server.Inboxes.GetValueOrDefault(matchId)?.Restart(_server)
+                    ?? RestartStatus.NotFound);
+            return status ?? RestartStatus.Conflict;
         }
     }
 

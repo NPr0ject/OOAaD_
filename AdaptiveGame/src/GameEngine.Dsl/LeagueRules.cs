@@ -45,11 +45,19 @@ public sealed class LeagueRules
                 () => new DslValidationException(
                     $"League forbids '{action.Key}' -> '{action.CommandName}'.", action.Line));
 
-            if (_allowExtensions)
-            {
-                continue;
-            }
+            // Наследование проверки выполняется только при запрете расширений.
+            _ = _allowExtensions || ValidateInheritance(action, match);
+        }
 
+        var inherited = _defaults.Capabilities
+            .Where(c => !Denied.Contains(c.Key) && !Denied.Contains(c.CommandName));
+        return new DslGame(match.Name, match.Teams,
+            _defaults.Interfaces.Concat(match.Interfaces).ToArray(), match.Objects,
+            _defaults.Commands.Concat(match.Commands).ToArray(),
+            inherited.Concat(match.Capabilities).ToArray(), match.InitialObjects);
+
+        bool ValidateInheritance(DslCapability action, DslGame match)
+        {
             var parent = _defaults.Capabilities.FirstOrDefault(c => c.Key == action.Key);
             Require.That(parent is not null, () => new DslValidationException(
                 $"League does not allow new capability '{action.Key}'.", action.Line));
@@ -59,23 +67,21 @@ public sealed class LeagueRules
                 commands.FirstOrDefault(c => c.Name == capability.CommandName)?.Parameters.FirstOrDefault()?.TypeName;
             var inheritedType = Target(parent!);
             var localType = Target(action);
-            if (inheritedType is null || localType is null)
-            {
-                continue;
-            }
 
+            // Сравнение целей выполняется, только когда обе цели определены.
+            _ = inheritedType is not null && localType is not null &&
+                ForbidExtraTargets(inheritedType!, localType!, action, match);
+            return true;
+        }
+
+        bool ForbidExtraTargets(string inheritedType, string localType, DslCapability action, DslGame match)
+        {
             var inheritedTargets = DslCompiler.ResolveTargetTypes(inheritedType, match.Objects);
             var localTargets = DslCompiler.ResolveTargetTypes(localType, match.Objects);
             var extra = localTargets.Except(inheritedTargets, StringComparer.Ordinal).FirstOrDefault();
             Require.That(extra is null, () => new DslValidationException(
                 $"League does not allow '{action.Key}' for '{extra}'.", action.Line));
+            return true;
         }
-
-        var inherited = _defaults.Capabilities
-            .Where(c => !Denied.Contains(c.Key) && !Denied.Contains(c.CommandName));
-        return new DslGame(match.Name, match.Teams,
-            _defaults.Interfaces.Concat(match.Interfaces).ToArray(), match.Objects,
-            _defaults.Commands.Concat(match.Commands).ToArray(),
-            inherited.Concat(match.Capabilities).ToArray(), match.InitialObjects);
     }
 }

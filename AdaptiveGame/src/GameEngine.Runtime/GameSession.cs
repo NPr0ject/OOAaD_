@@ -57,18 +57,35 @@ public sealed class GameSession
         int attempt,
         out ExceptionHandlingAction decision)
     {
-        if (_decidedException != exception || _decidedAttempt != attempt)
-        {
-            _decidedException = exception;
-            _decidedAttempt = attempt;
-            _decidedAction = _exceptionHandler?.Decide(
-                new FailedCommandView(commandKey), exception, attempt)
-                ?? ExceptionHandlingAction.Escalate;
-        }
+        // Кеш переопределяется только для новой пары (исключение, попытка).
+        Decisions[_decidedException == exception && _decidedAttempt == attempt](
+            this, exception, commandKey, attempt);
 
         decision = _decidedAction;
         return true;
     }
+
+    /// <summary>
+    /// Решение обработчика вычисляется один раз на каждое (исключение, попытку):
+    /// catch-фильтр Retry и catch-блок читают один кеш, поэтому Decide
+    /// вызывается однократно.
+    /// </summary>
+    private static readonly IReadOnlyDictionary<bool, Action<GameSession, Exception, string, int>> Decisions =
+        new Dictionary<bool, Action<GameSession, Exception, string, int>>
+        {
+            // Кеш актуален: та же пара (исключение, попытка) — Decide не вызывается второй раз.
+            [true] = (_, _, _, _) => { },
+
+            // Новая пара: решение перезапрашивается у обработчика, escalate — по умолчанию.
+            [false] = (session, exception, commandKey, attempt) =>
+            {
+                session._decidedException = exception;
+                session._decidedAttempt = attempt;
+                session._decidedAction = session._exceptionHandler?.Decide(
+                    new FailedCommandView(commandKey), exception, attempt)
+                    ?? ExceptionHandlingAction.Escalate;
+            },
+        };
 
     /// <summary>Мягкий stop завершается на опустевшей очереди.</summary>
     private static readonly IReadOnlyDictionary<bool, Action<GameSession>> SoftStopDrain =
@@ -294,22 +311,34 @@ public sealed class GameSession
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(commandKey);
 
-        switch (true)
+        // Не Running принимает только факт попытки: команда отклонена.
+        return EnqueuePaths[World.Status == GameStatus.Running](this, commandKey, arguments, idempotencyKey);
+    }
+
+    /// <summary>Команда принимается только в Running: иначе учитывается как отклонённая попытка.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<GameSession, string, IReadOnlyDictionary<string, object?>, string?, EnqueueResult>> EnqueuePaths =
+        new Dictionary<bool, Func<GameSession, string, IReadOnlyDictionary<string, object?>, string?, EnqueueResult>>
         {
-            // Не Running принимает только факт попытки: команда отклонена.
-            case var _ when World.Status != GameStatus.Running:
-                Metrics.OnCommandRejected();
-                Metrics.SetQueueCount(_queue.Count);
+            // Running: команда ставится в очередь; учёт — по факту приёма.
+            [true] = (session, commandKey, arguments, idempotencyKey) =>
+            {
+                var result = session._queue.Enqueue(
+                    session.Scope.Id, commandKey, arguments, idempotencyKey);
+                session.Metrics.SetQueueCount(session._queue.Count);
+                EnqueueAccounting[result.Accepted](session);
+                return result;
+            },
+
+            // Не Running: команда отклонена, в очередь не попадает.
+            [false] = (session, _, _, _) =>
+            {
+                session.Metrics.OnCommandRejected();
+                session.Metrics.SetQueueCount(session._queue.Count);
                 return EnqueueResult.Rejected(
                     EnqueueStatus.RejectedNotRunning,
-                    $"Game status is {World.Status}; commands are accepted only while running.");
-        }
-
-        var result = _queue.Enqueue(Scope.Id, commandKey, arguments, idempotencyKey);
-        Metrics.SetQueueCount(_queue.Count);
-        EnqueueAccounting[result.Accepted](this);
-        return result;
-    }
+                    $"Game status is {session.World.Status}; commands are accepted only while running.");
+            },
+        };
 
     public TickResult Tick()
     {

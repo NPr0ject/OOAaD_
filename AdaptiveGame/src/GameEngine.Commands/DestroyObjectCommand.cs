@@ -78,11 +78,11 @@ public sealed class CheckWinConditionCommand : ICommand
 
     public void Execute()
     {
-        if (_state.Status == GameStatus.Running &&
-            _condition.TryFinish(_objects.Alive(), out var winner))
-        {
-            new EndGameCommand(_state, _events, winner).Execute();
-        }
+        // Победа проверяется только в состоянии Running: иначе тик ничего не завершает.
+        string? winner = null;
+        var shouldEnd = _state.Status == GameStatus.Running
+            && _condition.TryFinish(_objects.Alive(), out winner);
+        _ = shouldEnd && Flow.Once(() => new EndGameCommand(_state, _events, winner).Execute());
     }
 }
 

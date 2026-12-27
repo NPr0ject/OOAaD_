@@ -15,21 +15,22 @@ public static class CollisionChecker
         ArgumentNullException.ThrowIfNull(first);
         ArgumentNullException.ThrowIfNull(second);
 
-        var points = new List<GeometryPoint>();
-        foreach (var vertex in first.Vertices)
-        {
-            foreach (var (start, end) in second.Edges())
-            {
-                if (RayIntersectsEdge(new Ray(vertex, velocity), start, end, out var intersection))
-                {
-                    points.Add(intersection);
-                }
-            }
-        }
-
-        return points
+        // Каждый луч из вершины первого полигона проверяется против рёбер
+        // второго: порядок перебора — вершины внешним перечислением.
+        return first.Vertices
+            .SelectMany(vertex => second.Edges(), (vertex, edge) => (Vertex: vertex, Edge: edge))
+            .Select(pair => Intersect(new Ray(pair.Vertex, velocity), pair.Edge.Start, pair.Edge.End))
+            .Where(hit => hit.Hits)
+            .Select(hit => hit.Point)
             .Distinct()
             .ToArray();
+    }
+
+    private static (bool Hits, GeometryPoint Point) Intersect(
+        Ray ray, GeometryPoint edgeStart, GeometryPoint edgeEnd)
+    {
+        var hits = RayIntersectsEdge(ray, edgeStart, edgeEnd, out var intersection);
+        return (hits, intersection);
     }
 
     public static bool RayIntersectsEdge(

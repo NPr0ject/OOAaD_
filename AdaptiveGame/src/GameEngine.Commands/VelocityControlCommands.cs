@@ -106,11 +106,13 @@ public sealed class EndMovementCommand : ICommand
     public void Execute()
     {
         var moving = _adapters.Create<IVelocityControlledObject>(_item);
-        if (!moving.IsMoving)
-        {
-            return;
-        }
 
+        // Остановка не движущегося объекта — no-op: состояние не трогаем.
+        _ = !moving.IsMoving || Flow.Once(() => Stop(moving));
+    }
+
+    private void Stop(IVelocityControlledObject moving)
+    {
         moving.Velocity = Vector2.Zero;
         moving.IsMoving = false;
         _events.Publish(new GameEvent(

@@ -31,15 +31,23 @@ internal static class HttpEntry
     ];
 
     internal static string Mode(string[] args) =>
-        Modes.Where(mode => mode.Match(args)).Select(mode => mode.Name).FirstOrDefault() ?? "single";
+        Modes.Where(mode => mode.Match(args)).Select(mode => mode.Name).FirstOrDefault("single");
 
     private static async Task<int> RunSingle(string[] args)
     {
         var fileIndex = Array.IndexOf(args, "--file");
         var hasFile = fileIndex >= 0 && fileIndex + 1 < args.Length;
-        var gameFile = hasFile ? args[fileIndex + 1] : null;
+        var gameFile = GamePaths[hasFile](args, fileIndex + 1);
         return await GameRunners[hasFile && File.Exists(gameFile)](args, gameFile ?? string.Empty);
     }
+
+    /// <summary>Путь к DSL-файлу: сразу после флага --file или null.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<string[], int, string?>> GamePaths =
+        new Dictionary<bool, Func<string[], int, string?>>
+        {
+            [true] = (args, pathIndex) => args[pathIndex],
+            [false] = (_, _) => null,
+        };
 
     private static readonly IReadOnlyDictionary<bool, Func<string[], string, Task<int>>> GameRunners =
         new Dictionary<bool, Func<string[], string, Task<int>>>

@@ -148,20 +148,32 @@ public static class StateSnapshotCopier
             type, elementType!);
         var target = EmptyTargets[addMethod is not null](source);
 
-        if (target is null || addMethod is null)
-        {
-            // Ленивая последовательность или контейнер без Add: содержимое
-            // копируется, исходный тип последовательности не сохраняется.
-            return source.Cast<object?>().Select(Copy).ToList();
-        }
-
-        foreach (var item in source)
-        {
-            addMethod.Invoke(target, new[] { Adapt(Copy(item), item, elementType) });
-        }
-
-        return target;
+        return SequenceTargets[target is null || addMethod is null](source, target, addMethod, elementType);
     }
+
+    /// <summary>
+    /// Цель копии последовательности: контейнер с методом <c>Add</c> наполняется
+    /// копиями; ленивая последовательность или контейнер без <c>Add</c>
+    /// материализуется в <c>List&lt;object?&gt;</c> — содержимое копируется,
+    /// исходный тип последовательности не сохраняется.
+    /// </summary>
+    private static readonly IReadOnlyDictionary<bool, Func<IEnumerable, object?, MethodInfo?, Type?, object>> SequenceTargets =
+        new Dictionary<bool, Func<IEnumerable, object?, MethodInfo?, Type?, object>>
+        {
+            // Ленивая последовательность или контейнер без Add: материализация в список.
+            [true] = (source, _, _, _) => source.Cast<object?>().Select(Copy).ToList(),
+
+            // Контейнер с Add: элементы копируются в новый контейнер того же типа.
+            [false] = (source, target, addMethod, elementType) =>
+            {
+                foreach (var item in source)
+                {
+                    addMethod!.Invoke(target!, new[] { Adapt(Copy(item), item, elementType) });
+                }
+
+                return target!;
+            },
+    };
 
     /// <summary>Метод <c>Add</c> ищется, только когда тип элемента известен.</summary>
     private static readonly IReadOnlyDictionary<bool, Func<Type, Type, MethodInfo?>> AddMethodLookups =

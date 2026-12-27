@@ -44,8 +44,7 @@ public sealed class GameWorld : IGameWorld, IRestorableWorldState
         _playerTeams[playerId] = team;
     }
 
-    public IGameItem? Find(string id) =>
-        _objects.TryGetValue(id, out var item) ? item : null;
+    public IGameItem? Find(string id) => _objects.GetValueOrDefault(id);
 
     public void Add(IGameItem item)
     {
@@ -131,21 +130,12 @@ public sealed class GameWorld : IGameWorld, IRestorableWorldState
         }
     }
 
-    private void AddCore(IGameItem item, Func<string, string> error)
-    {
-        if (!_objects.TryAdd(item.Id, item))
-        {
-            throw new InvalidOperationException(error(item.Id));
-        }
-    }
+    private void AddCore(IGameItem item, Func<string, string> error) =>
+        Require.That(_objects.TryAdd(item.Id, item), () => new InvalidOperationException(error(item.Id)));
 
     private void MarkDestroyedCore(string id, Func<string, Exception> error)
     {
-        if (!_objects.ContainsKey(id))
-        {
-            throw error(id);
-        }
-
+        Require.That(_objects.ContainsKey(id), () => error(id));
         _destroyed.Add(id);
     }
 }

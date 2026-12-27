@@ -88,15 +88,22 @@ internal sealed class AdapterPropertyDispatcher
     private static T AccessWithInheritance<T>(
         Type contractType, string propertyName, TryAccess<T> tryAccess, Func<PropertyKey, T> fallback)
     {
-        foreach (var key in EnumerateKeys(contractType, propertyName))
+        // Первая стратегия, обработавшая ключ, возвращает результат; если не
+        // обработал никто — fallback по ключу самого контракта.
+        foreach (var (_, result) in EnumerateKeys(contractType, propertyName)
+                     .Select(key => AttemptAccess(tryAccess, key))
+                     .Where(attempt => attempt.Handled))
         {
-            if (tryAccess(key, out var result))
-            {
-                return result;
-            }
+            return result;
         }
 
         return fallback(PropertyKey.For(contractType, propertyName));
+    }
+
+    private static (bool Handled, T Result) AttemptAccess<T>(TryAccess<T> tryAccess, PropertyKey key)
+    {
+        var handled = tryAccess(key, out var result);
+        return (handled, result);
     }
 
     private static IEnumerable<PropertyKey> EnumerateKeys(Type contractType, string propertyName)

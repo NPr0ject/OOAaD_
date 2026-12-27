@@ -30,19 +30,20 @@ public sealed class AutoPropertyStrategy : IPropertyStrategy
 
     public void Write(IGameItem item, PropertyKey key, object? value)
     {
-        ArgumentNullException.ThrowIfNull(item);
-
         var property = FindProperty(item.GetType(), key.PropertyName);
-        if (property is not null)
-        {
-            Require.That(property.CanWrite, () => new InvalidOperationException(
-                $"Cannot write property '{key}': CLR property " +
-                $"'{property.DeclaringType?.FullName}.{property.Name}' is read-only."));
+        Require.That(property is null || property.CanWrite, () => new InvalidOperationException(
+            $"Cannot write property '{key}': CLR property " +
+            $"'{property!.DeclaringType?.FullName}.{property.Name}' is read-only."));
 
-            property.SetValue(item, Coerce(value, property.PropertyType));
-            return;
-        }
+        // Найдено CLR-свойство — пишем в него, property bag не трогаем;
+        // иначе запись уходит в property bag изменяемого объекта.
+        _ = property is not null
+            && Flow.Once(() => property.SetValue(item, Coerce(value, property.PropertyType)));
+        _ = property is not null || Flow.Once(() => WriteToBag(item, key, value));
+    }
 
+    private static void WriteToBag(IGameItem item, PropertyKey key, object? value)
+    {
         Require.That(item is IMutableGameItem, () => new InvalidOperationException(
             $"Cannot write property '{key}': item '{item.Id}' of type '{item.Type}' " +
             "has no public CLR property."));
