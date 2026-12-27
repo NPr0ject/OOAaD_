@@ -45,16 +45,8 @@ public static class MigrationReplicaWorker
             using var request = JsonDocument.Parse(line);
             var root = request.RootElement;
             var kind = root.GetProperty("kind").GetString();
-            var payload = root.TryGetProperty("payload", out var raw) ? raw.GetString() : null;
-            var response = (kind, payload) switch
-            {
-                // Отсутствие payload — ошибка протокола для любого kind.
-                (_, null) => Error(kind!),
-                ("snapshot", _) => ApplySnapshot(replica, payload!),
-                ("delta", _) => ApplyDelta(replica, payload!),
-                ("handover", _) => Handover(replica, game, payload!),
-                _ => new Dictionary<string, object?> { ["kind"] = kind, ["status"] = "error" }
-            };
+            var payload = PayloadReaders[root.TryGetProperty("payload", out var raw)](raw);
+            var response = ProtocolRequests[payload is null](replica, game, kind, payload);
             Console.WriteLine(JsonSerializer.Serialize(response));
         }
 
@@ -80,6 +72,40 @@ public static class MigrationReplicaWorker
             yield return line;
         }
     }
+
+    /// <summary>Чтение payload: отсутствие свойства — null.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<JsonElement, string?>> PayloadReaders =
+        new Dictionary<bool, Func<JsonElement, string?>>
+        {
+            [true] = value => value.GetString(),
+            [false] = _ => null,
+        };
+
+    /// <summary>Обработчики запросов по kind: snapshot / delta / handover; неизвестный kind — ошибка.</summary>
+    private static readonly IReadOnlyDictionary<string, Func<HotMigrationReplica, GameBuildResult, string?, string,
+        IReadOnlyDictionary<string, object?>>> ProtocolHandlers =
+        new Dictionary<string, Func<HotMigrationReplica, GameBuildResult, string?, string,
+            IReadOnlyDictionary<string, object?>>>
+        {
+            ["snapshot"] = (replica, _, _, payload) => ApplySnapshot(replica, payload),
+            ["delta"] = (replica, _, _, payload) => ApplyDelta(replica, payload),
+            ["handover"] = (replica, game, _, payload) => Handover(replica, game, payload),
+        };
+
+    private static IReadOnlyDictionary<string, object?> UnknownRequest(
+        HotMigrationReplica _, GameBuildResult __, string? kind, string ___) => Error(kind!);
+
+    /// <summary>Ответ протокола: отсутствие payload — ошибка для любого kind,
+    /// включая неизвестный.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<HotMigrationReplica, GameBuildResult, string?, string?,
+        IReadOnlyDictionary<string, object?>>> ProtocolRequests =
+        new Dictionary<bool, Func<HotMigrationReplica, GameBuildResult, string?, string?,
+            IReadOnlyDictionary<string, object?>>>
+        {
+            [true] = (_, _, kind, _) => Error(kind!),
+            [false] = (replica, game, kind, payload) =>
+                ProtocolHandlers.GetValueOrDefault(kind ?? string.Empty, UnknownRequest)(replica, game, kind, payload!),
+        };
 
     /// <summary>Игра-реплика: та же структура определения, что у ведущего
     /// матча приёмочного сценария (team Red, тип Unit, capability Act),

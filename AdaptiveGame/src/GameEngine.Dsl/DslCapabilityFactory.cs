@@ -31,41 +31,44 @@ internal sealed class DslCapabilityFactory : ICapabilityParameterDeclaration, IC
 
     public string? ValidateArguments(IReadOnlyDictionary<string, object?> arguments)
     {
-        var parameters = _command.Parameters.Skip(1);
-        foreach (var name in arguments.Keys)
-        {
-            if (!parameters.Any(p => p.Name == name))
-            {
-                return $"Unknown argument '{name}'.";
-            }
-        }
-
-        foreach (var parameter in parameters)
-        {
-            if (!arguments.TryGetValue(parameter.Name, out var value))
-            {
-                if (parameter.DefaultValue is null)
-                {
-                    return $"Missing argument '{parameter.Name}'.";
-                }
-                continue;
-            }
-
-            var valid = parameter.TypeName switch
-            {
-                "Number" => value is int or long || value is double d && double.IsFinite(d),
-                "String" => value is string,
-                "Boolean" => value is bool,
-                "Vector2" => value is Vector2 v && double.IsFinite(v.X) && double.IsFinite(v.Y),
-                _ => false
-            };
-            if (!valid)
-            {
-                return $"Expected {parameter.TypeName} for '{parameter.Name}'.";
-            }
-        }
-        return null;
+        var parameters = _command.Parameters.Skip(1).ToArray();
+        // Неизвестный аргумент, отсутствующий обязательный аргумент или неверный
+        // тип значения: первой возвращается найденная проблема, null — всё корректно.
+        // Предикат обязателен: без него FirstOrDefault вернёт первый элемент,
+        // даже если он null, и оборвёт проверку остальных аргументов.
+        var problems = arguments.Keys
+            .Where(name => parameters.All(p => p.Name != name))
+            .Select(name => $"Unknown argument '{name}'.")
+            .Concat(parameters.Select(parameter => ArgumentProblem(arguments, parameter)));
+        return problems.FirstOrDefault(problem => problem is not null);
     }
+
+    // Отсутствующий аргумент со значением по умолчанию валидацию проходит.
+    private static string? ArgumentProblem(
+        IReadOnlyDictionary<string, object?> arguments,
+        DslParameter parameter)
+    {
+        return arguments.TryGetValue(parameter.Name, out var value)
+            ? TypeProblem(value, parameter)
+            : parameter.DefaultValue is null ? $"Missing argument '{parameter.Name}'." : null;
+    }
+
+    private static string? TypeProblem(object? value, DslParameter parameter)
+    {
+        return ArgumentChecks.TryGetValue(parameter.TypeName, out var check) && check(value)
+            ? null
+            : $"Expected {parameter.TypeName} for '{parameter.Name}'.";
+    }
+
+    // Таблица проверок типов аргументов по имени типа DSL.
+    private static readonly IReadOnlyDictionary<string, Func<object?, bool>> ArgumentChecks =
+        new Dictionary<string, Func<object?, bool>>
+        {
+            ["Number"] = value => value is int or long || value is double d && double.IsFinite(d),
+            ["String"] = value => value is string,
+            ["Boolean"] = value => value is bool,
+            ["Vector2"] = value => value is Vector2 v && double.IsFinite(v.X) && double.IsFinite(v.Y)
+        };
 
     public ICommand Create(GameCommandContext context, IGameItem item, object[] arguments) =>
         new DslCommand(_command, context, arguments, _commands, _objectTypes);

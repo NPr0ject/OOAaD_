@@ -57,14 +57,16 @@ public sealed class ConcreteGameTypeAnalyzer : DiagnosticAnalyzer
                 startContext.RegisterSyntaxNodeAction(context =>
                 {
                     var checkedType = select((T)context.Node);
-                    if (checkedType is null || !AnalyzerGate.IsCoreEngineNamespace(
-                            AnalyzerGate.GetEnclosingNamespace(context.ContainingSymbol, context.Node)))
-                    {
-                        return;
-                    }
-
-                    var banned = cache.GetOrAdd(context.Node.SyntaxTree, tree => ResolveBannedTypes(startContext.Options, tree));
-                    Analyze(context, checkedType, banned);
+                    _ = checkedType is not null
+                        && AnalyzerGate.IsCoreEngineNamespace(AnalyzerGate.GetEnclosingNamespace(
+                            context.ContainingSymbol, context.Node))
+                        && AnalyzerGate.Once(() =>
+                        {
+                            var banned = cache.GetOrAdd(
+                                context.Node.SyntaxTree,
+                                tree => ResolveBannedTypes(startContext.Options, tree));
+                            Analyze(context, checkedType!, banned);
+                        });
                 }, kinds);
             }
 

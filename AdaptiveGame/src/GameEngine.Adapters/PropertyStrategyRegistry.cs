@@ -26,14 +26,12 @@ public sealed class PropertyStrategyRegistry
         ArgumentNullException.ThrowIfNull(strategy);
         _readers[key] = strategy;
 
-        if (strategy is IWritePropertyStrategy writer)
-        {
-            _writers[key] = writer;
-        }
-        else
-        {
-            _writers.Remove(key);
-        }
+        // Умеет писать — становится write-стратегией того же ключа; иначе
+        // запись для ключа снимается: read-only стратегия не может остаться
+        // писателем после перерегистрации.
+        var writer = strategy as IWritePropertyStrategy;
+        _ = writer is not null && Flow.Once(() => _writers[key] = writer);
+        _ = writer is not null || _writers.Remove(key);
     }
 
     public bool TryResolveReader(PropertyKey key, out IReadPropertyStrategy strategy) =>

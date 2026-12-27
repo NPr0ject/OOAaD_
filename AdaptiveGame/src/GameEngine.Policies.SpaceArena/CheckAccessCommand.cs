@@ -45,11 +45,12 @@ public sealed class CheckAccessCommand : ICommand
 
     public void Execute()
     {
-        if (_validator.CanExecute(_userId, _action, _item))
-        {
-            return;
-        }
+        // Отказ валидатора: событие фиксируется, макрокоманда отклоняется.
+        _ = _validator.CanExecute(_userId, _action, _item) || Flow.Once(DenyAccess);
+    }
 
+    private void DenyAccess()
+    {
         var reason = $"User '{_userId}' is not allowed to execute '{_action}' " +
             $"on object '{_item.Id}'.";
         _events.Publish(new GameEvent(

@@ -154,19 +154,29 @@ public static class AccountHttp
         });
     }
 
-    private static async Task<IResult> Register(Credentials request, UserManager<IdentityUser> users,
+    private static Task<IResult> Register(Credentials request, UserManager<IdentityUser> users,
+        IAccountConfirmationMail? confirmationMail, CancellationToken cancellationToken) =>
+        Registrations[new EmailAddressAttribute().IsValid(request.Email) &&
+                      !string.IsNullOrWhiteSpace(request.Email) && !string.IsNullOrEmpty(request.Password)](
+            request, users, confirmationMail, cancellationToken);
+
+    /// <summary>Регистрация: неверная форма запроса — 400 без обращения к БД.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<Credentials, UserManager<IdentityUser>,
+        IAccountConfirmationMail?, CancellationToken, Task<IResult>>> Registrations =
+        new Dictionary<bool, Func<Credentials, UserManager<IdentityUser>,
+            IAccountConfirmationMail?, CancellationToken, Task<IResult>>>
+        {
+            [false] = (_, _, _, _) => Task.FromResult<IResult>(Results.BadRequest()),
+            [true] = CreateAccount,
+        };
+
+    private static async Task<IResult> CreateAccount(Credentials request, UserManager<IdentityUser> users,
         IAccountConfirmationMail? confirmationMail, CancellationToken cancellationToken)
     {
-        if (!new EmailAddressAttribute().IsValid(request.Email) ||
-            string.IsNullOrWhiteSpace(request.Email) || string.IsNullOrEmpty(request.Password))
-        {
-            return Results.BadRequest();
-        }
-
         var user = new IdentityUser { UserName = request.Email, Email = request.Email };
         try
         {
-            var result = await users.CreateAsync(user, request.Password);
+            var result = await users.CreateAsync(user, request.Password!);
             return await RegistrationResults[result.Succeeded](users, user, request, confirmationMail, cancellationToken);
         }
         catch (DbUpdateException error) when (error.InnerException is SqliteException { SqliteExtendedErrorCode: 2067 })
@@ -220,8 +230,16 @@ public static class AccountHttp
         HttpContext context, UserManager<IdentityUser> users, Func<IdentityUser, IResult> handle)
     {
         var account = await users.GetUserAsync(context.User);
-        return account is null ? Results.Unauthorized() : handle(account);
+        return await AccountAccesses[account is not null](handle, account!);
     }
+
+    /// <summary>Доступ к аккаунт-эндпоинтам: без аутентифицированного пользователя — 401.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<Func<IdentityUser, IResult>, IdentityUser?, Task<IResult>>>
+        AccountAccesses = new Dictionary<bool, Func<Func<IdentityUser, IResult>, IdentityUser?, Task<IResult>>>
+        {
+            [true] = (handle, account) => Task.FromResult(handle(account!)),
+            [false] = (_, _) => Task.FromResult<IResult>(Results.Unauthorized()),
+        };
 
     private sealed record Credentials(string? Email, string? Password);
 
@@ -270,6 +288,17 @@ public static class AccountHttp
             [false] = _ => { },
         };
 
+    /// <summary>Письмо подтверждения отправляется только когда почтовый шлюз задан.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<UserManager<IdentityUser>, IdentityUser, Credentials,
+        IAccountConfirmationMail?, CancellationToken, Task<IResult>>> ConfirmationMails =
+        new Dictionary<bool, Func<UserManager<IdentityUser>, IdentityUser, Credentials,
+            IAccountConfirmationMail?, CancellationToken, Task<IResult>>>
+        {
+            [true] = (users, user, request, confirmationMail, cancellationToken) =>
+                DeliverConfirmation(users, user, request, confirmationMail!, cancellationToken),
+            [false] = (_, _, _, _, _) => Task.FromResult<IResult>(Results.Created("/api/accounts/me", null)),
+        };
+
     /// <summary>Регистрация: неуспешный результат Identity — тот же ответ 400.</summary>
     private static readonly IReadOnlyDictionary<bool, Func<UserManager<IdentityUser>, IdentityUser, Credentials,
         IAccountConfirmationMail?, CancellationToken, Task<IResult>>> RegistrationResults =
@@ -280,17 +309,6 @@ public static class AccountHttp
             [true] = (users, user, request, confirmationMail, cancellationToken) =>
                 ConfirmationMails[confirmationMail is not null](
                     users, user, request, confirmationMail, cancellationToken),
-        };
-
-    /// <summary>Письмо подтверждения отправляется только когда почтовый шлюз задан.</summary>
-    private static readonly IReadOnlyDictionary<bool, Func<UserManager<IdentityUser>, IdentityUser, Credentials,
-        IAccountConfirmationMail?, CancellationToken, Task<IResult>>> ConfirmationMails =
-        new Dictionary<bool, Func<UserManager<IdentityUser>, IdentityUser, Credentials,
-            IAccountConfirmationMail?, CancellationToken, Task<IResult>>>
-        {
-            [true] = (users, user, request, confirmationMail, cancellationToken) =>
-                DeliverConfirmation(users, user, request, confirmationMail!, cancellationToken),
-            [false] = (_, _, _, _, _) => Task.FromResult<IResult>(Results.Created("/api/accounts/me", null)),
         };
 
     /// <summary>Поиск аккаунта: при неверной форме запроса в БД не обращаемся.</summary>

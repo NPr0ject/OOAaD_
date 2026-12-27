@@ -136,31 +136,73 @@ public sealed class GameHttpRuntime
             pair => FromJson(pair.Value),
             StringComparer.Ordinal) ?? new Dictionary<string, object?>(StringComparer.Ordinal);
 
-    public static object? FromJson(JsonElement value) => value.ValueKind switch
+    public static object? FromJson(JsonElement value) => ValueKindReaders[value.ValueKind](value);
+
+    /// <summary>Чтение JSON-значения: вид значения выбирает обработчик.</summary>
+    private static readonly IReadOnlyDictionary<JsonValueKind, Func<JsonElement, object?>> ValueKindReaders =
+        new Dictionary<JsonValueKind, Func<JsonElement, object?>>
+        {
+            [JsonValueKind.Null] = _ => null,
+            [JsonValueKind.Undefined] = _ => null,
+            [JsonValueKind.String] = value => value.GetString(),
+            [JsonValueKind.Number] = ReadNumber,
+            [JsonValueKind.True] = _ => true,
+            [JsonValueKind.False] = _ => false,
+            [JsonValueKind.Object] = ReadObject,
+            [JsonValueKind.Array] = value => value.EnumerateArray().Select(FromJson).ToArray(),
+        };
+
+    private static object? ReadNumber(JsonElement value) =>
+        IntegerReaders[value.TryGetInt32(out var integer)](value, integer);
+
+    /// <summary>Число: 32-битное целое — int, 64-битное — long, прочее — double.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<JsonElement, int, object?>> IntegerReaders =
+        new Dictionary<bool, Func<JsonElement, int, object?>>
+        {
+            [true] = (_, integer) => integer,
+            [false] = ReadLongNumber,
+        };
+
+    private static object? ReadLongNumber(JsonElement value, int _) =>
+        LongReaders[value.TryGetInt64(out var longInteger)](value, longInteger);
+
+    /// <summary>Число: 64-битное целое — long, прочее — double.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<JsonElement, long, object?>> LongReaders =
+        new Dictionary<bool, Func<JsonElement, long, object?>>
+        {
+            [true] = (_, longInteger) => longInteger,
+            [false] = (value, _) => value.GetDouble(),
+        };
+
+    private static object? ReadObject(JsonElement value)
     {
-        JsonValueKind.Null or JsonValueKind.Undefined => null,
-        JsonValueKind.String => value.GetString(),
-        JsonValueKind.Number when value.TryGetInt32(out var integer) => integer,
-        JsonValueKind.Number when value.TryGetInt64(out var longInteger) => longInteger,
-        JsonValueKind.Number => value.GetDouble(),
-        JsonValueKind.True => true,
-        JsonValueKind.False => false,
-        JsonValueKind.Object when TryGetProperty(value, "x", out var x) &&
-                                  TryGetProperty(value, "y", out var y) =>
-            new Vector2(Coordinate(x), Coordinate(y)),
-        JsonValueKind.Object => value.EnumerateObject().ToDictionary(
-            property => property.Name,
-            property => FromJson(property.Value),
-            StringComparer.OrdinalIgnoreCase),
-        JsonValueKind.Array => value.EnumerateArray()
-            .Select(FromJson)
-            .ToArray(),
-        _ => value.ToString(),
-    };
+        var hasX = TryGetProperty(value, "x", out var x);
+        var hasY = TryGetProperty(value, "y", out var y);
+        return VectorReaders[hasX && hasY](value, x, y);
+    }
+
+    /// <summary>Объект: пара числовых x/y — вектор, прочее — словарь свойств.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<JsonElement, JsonElement, JsonElement, object?>>
+        VectorReaders = new Dictionary<bool, Func<JsonElement, JsonElement, JsonElement, object?>>
+        {
+            [true] = (_, x, y) => new Vector2(Coordinate(x), Coordinate(y)),
+            [false] = (value, _, _) => value.EnumerateObject().ToDictionary(
+                property => property.Name,
+                property => FromJson(property.Value),
+                StringComparer.OrdinalIgnoreCase),
+        };
 
     /// <summary>Координата вектора: число или ноль, когда поле не число.</summary>
     private static double Coordinate(JsonElement value) =>
-        value.ValueKind == JsonValueKind.Number ? value.GetDouble() : 0;
+        Coordinates[value.ValueKind == JsonValueKind.Number](value);
+
+    /// <summary>Чтение координаты: нечисловое поле — ноль.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<JsonElement, double>> Coordinates =
+        new Dictionary<bool, Func<JsonElement, double>>
+        {
+            [true] = value => value.GetDouble(),
+            [false] = _ => 0,
+        };
 
     private static bool TryGetProperty(JsonElement value, string name, out JsonElement result) =>
         value.TryGetProperty(name, out result) ||

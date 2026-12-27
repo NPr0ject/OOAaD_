@@ -63,16 +63,15 @@ public sealed class DispatchProxyAdapterFactory : IAdapterFactory
         string methodName,
         out IAdapterMethodHandler handler)
     {
-        foreach (var contract in EnumerateContracts(contractType))
-        {
-            if (_methodHandlers.TryGetValue((contract.FullName!, methodName), out handler!))
-            {
-                return true;
-            }
-        }
-
-        handler = null!;
-        return false;
+        // Обработчик ищется по контракту и его базовым интерфейсам: побеждает
+        // первый зарегистрированный в этой цепочке.
+        IReadOnlyDictionary<(string Contract, string Method), IAdapterMethodHandler> handlers =
+            _methodHandlers;
+        var resolved = EnumerateContracts(contractType)
+            .Select(contract => handlers.GetValueOrDefault((contract.FullName!, methodName)))
+            .FirstOrDefault(found => found is not null);
+        handler = resolved!;
+        return resolved is not null;
     }
     private static IEnumerable<Type> EnumerateContracts(Type contract)
     {

@@ -40,12 +40,12 @@ public sealed class StaticGameIoCUsageAnalyzer : DiagnosticAnalyzer
             context.RegisterSyntaxNodeAction(analysis =>
             {
                 var node = (T)analysis.Node;
-                if (candidate(node) &&
-                    AnalyzerGate.IsCommandsNamespace(AnalyzerGate.GetEnclosingNamespace(analysis.ContainingSymbol, node)) &&
-                    usesIoC(analysis.SemanticModel, node))
-                {
-                    analysis.ReportDiagnostic(Diagnostic.Create(Rule, node.GetLocation()));
-                }
+                _ = candidate(node)
+                    && AnalyzerGate.IsCommandsNamespace(AnalyzerGate.GetEnclosingNamespace(
+                        analysis.ContainingSymbol, node))
+                    && usesIoC(analysis.SemanticModel, node)
+                    && AnalyzerGate.Once(() => analysis.ReportDiagnostic(
+                        Diagnostic.Create(Rule, node.GetLocation())));
             }, kind);
         }
 

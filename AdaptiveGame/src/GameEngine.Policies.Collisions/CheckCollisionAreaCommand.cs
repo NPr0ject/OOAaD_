@@ -37,11 +37,12 @@ public sealed class CheckCollisionAreaCommand : ICommand
 
     public void Execute()
     {
-        if (_destroyed.IsDestroyed(_item.Id))
-        {
-            return;
-        }
+        // Уничтоженный объект соседей не проверяет.
+        _ = _destroyed.IsDestroyed(_item.Id) || Flow.Once(CheckNeighbors);
+    }
 
+    private void CheckNeighbors()
+    {
         var position = _positionOf(_item);
         var key = NearbyKey(position);
 

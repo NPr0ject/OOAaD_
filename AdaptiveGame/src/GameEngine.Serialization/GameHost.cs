@@ -53,12 +53,24 @@ public sealed class GameHost
 
     public void Stop()
     {
-        if (!State.IsFinished)
-        {
-            Snapshot();
-            Session.Stop();
-        }
+        // Завершённая игра не снимается и не останавливается повторно.
+        HostStopPaths[State.IsFinished](this);
     }
+
+    /// <summary>Остановка host-а: завершённая игра уже финальна, активная снимается и останавливается.</summary>
+    private static readonly IReadOnlyDictionary<bool, Action<GameHost>> HostStopPaths =
+        new Dictionary<bool, Action<GameHost>>
+        {
+            // Игра уже завершена (IsFinished): снапшот и Stop не имеют смысла.
+            [true] = _ => { },
+
+            // Активная игра: снимок сохраняется как LastSnapshot, сессия останавливается.
+            [false] = host =>
+            {
+                host.Snapshot();
+                host.Session.Stop();
+            },
+        };
 
     /// <summary>Начать новую игру. Фабрика должна вернуть Build(), а не BuildAndStart().</summary>
     public void StartNew(Func<GameBuildResult> factory)

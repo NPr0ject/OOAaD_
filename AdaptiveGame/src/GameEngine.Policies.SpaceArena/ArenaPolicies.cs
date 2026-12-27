@@ -22,10 +22,7 @@ public static class ArenaPolicies
         }
 
         var reload = Count("ReloadTicks");
-        if (cost > 0)
-        {
-            Count("Ammo");
-        }
+        _ = cost > 0 && Flow.Once(() => Count("Ammo"));
 
         Require.That(type.Properties.SingleOrDefault(p => p.Name == "Position")?.DefaultValue is Vector2,
             () => new ArgumentException("Property 'Position' requires a Vector2."));

@@ -36,36 +36,77 @@ public sealed record RuleSpecDto(
     private static RuleConditionSpec ToCondition(RuleConditionDto condition) =>
         new(ToValue(condition.Left), ParseComparison(condition.Comparison), ToValue(condition.Right));
 
-    private static RuleValue ToValue(RuleValueDto value) => value.Kind.Trim().ToLowerInvariant() switch
-    {
-        "const" or "constant" or "number" => RuleValue.Const(value.Number
-            ?? throw new ArgumentException("Rule value of kind const requires 'number'.")),
-        "property" => RuleValue.Property(
-            value.Reference ?? throw new ArgumentException("Rule value of kind property requires 'reference'.")),
-        "alivecount" => RuleValue.AliveCount(value.Reference),
-        "tick" => RuleValue.WorldTick(),
-        _ => throw new ArgumentException(
-            $"Unknown rule value kind '{value.Kind}': expected const, property, aliveCount or tick.")
-    };
+    private static RuleValue ToValue(RuleValueDto value) =>
+        ValueKindParsers.GetValueOrDefault(value.Kind.Trim().ToLowerInvariant(), UnknownValueKind)(value);
 
-    private static RuleComparison ParseComparison(string comparison) => comparison.Trim() switch
-    {
-        "==" or "=" or "eq" => RuleComparison.Equal,
-        "!=" or "ne" => RuleComparison.NotEqual,
-        "<" or "lt" => RuleComparison.Less,
-        "<=" or "le" => RuleComparison.LessOrEqual,
-        ">" or "gt" => RuleComparison.Greater,
-        ">=" or "ge" => RuleComparison.GreaterOrEqual,
-        _ => throw new ArgumentException(
-            $"Unknown comparison '{comparison}': expected ==, !=, <, <=, >, >=.")
-    };
+    /// <summary>Разбор значения правила по kind: const — из number, property — из reference,
+    /// aliveCount — ссылка на объект, tick — тик мира; неизвестный kind — ArgumentException.</summary>
+    private static readonly IReadOnlyDictionary<string, Func<RuleValueDto, RuleValue>> ValueKindParsers =
+        new Dictionary<string, Func<RuleValueDto, RuleValue>>(StringComparer.Ordinal)
+        {
+            ["const"] = ConstValue,
+            ["constant"] = ConstValue,
+            ["number"] = ConstValue,
+            ["property"] = value => RuleValue.Property(
+                value.Reference ?? throw new ArgumentException("Rule value of kind property requires 'reference'.")),
+            ["alivecount"] = value => RuleValue.AliveCount(value.Reference),
+            ["tick"] = _ => RuleValue.WorldTick(),
+        };
 
-    private static RuleSpecMode ParseMode(string mode) => mode.Trim().ToLowerInvariant() switch
+    private static RuleValue ConstValue(RuleValueDto value) =>
+        RuleValue.Const(value.Number
+            ?? throw new ArgumentException("Rule value of kind const requires 'number'."));
+
+    private static RuleValue UnknownValueKind(RuleValueDto value) =>
+        throw new ArgumentException(
+            $"Unknown rule value kind '{value.Kind}': expected const, property, aliveCount or tick.");
+
+    private static RuleComparison ParseComparison(string comparison)
     {
-        "assert" or "" => RuleSpecMode.Assert,
-        "deny" => RuleSpecMode.Deny,
-        _ => throw new ArgumentException($"Unknown rule mode '{mode}': expected assert or deny.")
-    };
+        var normalized = comparison.Trim();
+        return ComparisonParsers.GetValueOrDefault(normalized, _ => UnknownComparison(comparison))(normalized);
+    }
+
+    /// <summary>Разбор операции сравнения: две записи на операцию (символ и мнемоника).</summary>
+    private static readonly IReadOnlyDictionary<string, Func<string, RuleComparison>> ComparisonParsers =
+        new Dictionary<string, Func<string, RuleComparison>>(StringComparer.Ordinal)
+        {
+            ["=="] = _ => RuleComparison.Equal,
+            ["="] = _ => RuleComparison.Equal,
+            ["eq"] = _ => RuleComparison.Equal,
+            ["!="] = _ => RuleComparison.NotEqual,
+            ["ne"] = _ => RuleComparison.NotEqual,
+            ["<"] = _ => RuleComparison.Less,
+            ["lt"] = _ => RuleComparison.Less,
+            ["<="] = _ => RuleComparison.LessOrEqual,
+            ["le"] = _ => RuleComparison.LessOrEqual,
+            [">"] = _ => RuleComparison.Greater,
+            ["gt"] = _ => RuleComparison.Greater,
+            [">="] = _ => RuleComparison.GreaterOrEqual,
+            ["ge"] = _ => RuleComparison.GreaterOrEqual,
+        };
+
+    private static RuleComparison UnknownComparison(string comparison) =>
+        throw new ArgumentException(
+            $"Unknown comparison '{comparison}': expected ==, !=, <, <=, >, >=.");
+
+    private static RuleSpecMode ParseMode(string mode)
+    {
+        var normalized = mode.Trim().ToLowerInvariant();
+        return ModeParsers.GetValueOrDefault(normalized, _ => UnknownMode(mode))(normalized);
+    }
+
+    /// <summary>Разбор режима правила: пустая строка — как assert.</summary>
+    private static readonly IReadOnlyDictionary<string, Func<string, RuleSpecMode>> ModeParsers =
+        new Dictionary<string, Func<string, RuleSpecMode>>(StringComparer.Ordinal)
+        {
+            ["assert"] = _ => RuleSpecMode.Assert,
+            [""] = _ => RuleSpecMode.Assert,
+            ["deny"] = _ => RuleSpecMode.Deny,
+        };
+
+    private static RuleSpecMode UnknownMode(string mode) =>
+        throw new ArgumentException($"Unknown rule mode '{mode}': expected assert or deny.");
 }
 
 /// <summary>Запрос перезапуска игры из snapshot.</summary>

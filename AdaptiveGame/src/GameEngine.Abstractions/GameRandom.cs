@@ -37,12 +37,10 @@ public sealed class GameRandom
 
     public int NextInt(int minInclusive, int maxExclusive)
     {
-        if (maxExclusive <= minInclusive)
-        {
-            throw new ArgumentOutOfRangeException(
+        Require.That(maxExclusive > minInclusive,
+            () => new ArgumentOutOfRangeException(
                 nameof(maxExclusive),
-                "maxExclusive must be greater than minInclusive.");
-        }
+                "maxExclusive must be greater than minInclusive."));
 
         var range = (ulong)((long)maxExclusive - minInclusive);
         return (int)(minInclusive + (long)(NextUInt64() % range));
@@ -50,10 +48,8 @@ public sealed class GameRandom
 
     public void RestoreState(ulong state)
     {
-        if (state == 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(state), "RNG state cannot be zero.");
-        }
+        Require.That(state != 0,
+            () => new ArgumentOutOfRangeException(nameof(state), "RNG state cannot be zero."));
 
         _state = state;
     }

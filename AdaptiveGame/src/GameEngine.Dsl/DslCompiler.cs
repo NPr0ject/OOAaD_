@@ -26,9 +26,16 @@ public sealed class DslCompiler
         var tokens = new DslLexer(source).Tokenize();
         var game = new DslParser(tokens).Parse();
         EnsureUnique(game.Capabilities.Select(c => c.Key), "capability", line: 0);
-        var fingerprintInput = league is null
-            ? source
-            : league.FingerprintInput + "\n" + source;
+
+        // Отпечаток лиги добавляется к отпечатку файла только когда лига задана.
+        var fingerprintInput = source;
+        bool AppendLeagueFingerprint(LeagueRules rules)
+        {
+            fingerprintInput = rules.FingerprintInput + "\n" + source;
+            return true;
+        }
+
+        _ = league is not null && AppendLeagueFingerprint(league);
         game = league?.Apply(game) ?? game;
 
         Validate(game, league);
@@ -93,30 +100,8 @@ public sealed class DslCompiler
 
         foreach (var capability in game.Capabilities)
         {
-            if (capability.PolicyTarget is { } target)
-            {
-                objects.ValueOr(target, () => new DslValidationException(
-                    $"Unknown policy target '{target}'.", capability.Line));
-
-                continue;
-            }
-
-            var command = commands.ValueOr(capability.CommandName, () => new DslValidationException(
-                $"Capability '{capability.Key}' references unknown command '{capability.CommandName}'.",
-                capability.Line));
-
-            Require.That(
-                command.Parameters.Count != 0 && !IsScalarType(command.Parameters[0].TypeName),
-                () => new DslValidationException(
-                    $"Capability '{capability.Key}' must target a command whose first parameter is an object or interface.",
-                    capability.Line));
-
-            Require.That(
-                objects.ContainsKey(command.Parameters[0].TypeName) ||
-                interfaces.ContainsKey(command.Parameters[0].TypeName),
-                () => new DslValidationException(
-                    $"Capability '{capability.Key}' targets unknown type '{command.Parameters[0].TypeName}'.",
-                    capability.Line));
+            _ = capability.PolicyTarget is { } target && ValidatePolicyTarget(capability, target, objects)
+                || ValidateCommandCapability(capability, commands, objects, interfaces);
         }
 
         DslCallValidator.Validate(game, commands, objects, interfaces, league?.Denied);
@@ -147,20 +132,54 @@ public sealed class DslCompiler
         }
     }
 
-    private static IEnumerable<DslStatement> Flatten(IReadOnlyList<DslStatement> statements)
+    // Политике достаточно существующего целевого типа объекта.
+    private static bool ValidatePolicyTarget(
+        DslCapability capability,
+        string target,
+        IReadOnlyDictionary<string, DslObject> objects)
     {
-        foreach (var statement in statements)
-        {
-            yield return statement;
-            if (statement is DslIfStatement conditional)
-            {
-                foreach (var nested in Flatten(conditional.Then).Concat(Flatten(conditional.Else)))
-                {
-                    yield return nested;
-                }
-            }
-        }
+        objects.ValueOr(target, () => new DslValidationException(
+            $"Unknown policy target '{target}'.", capability.Line));
+        return true;
     }
+
+    private static bool ValidateCommandCapability(
+        DslCapability capability,
+        IReadOnlyDictionary<string, DslCommandDefinition> commands,
+        IReadOnlyDictionary<string, DslObject> objects,
+        IReadOnlyDictionary<string, DslInterface> interfaces)
+    {
+        var command = commands.ValueOr(capability.CommandName, () => new DslValidationException(
+            $"Capability '{capability.Key}' references unknown command '{capability.CommandName}'.",
+            capability.Line));
+
+        Require.That(
+            command.Parameters.Count != 0 && !IsScalarType(command.Parameters[0].TypeName),
+            () => new DslValidationException(
+                $"Capability '{capability.Key}' must target a command whose first parameter is an object or interface.",
+                capability.Line));
+
+        Require.That(
+            objects.ContainsKey(command.Parameters[0].TypeName) ||
+            interfaces.ContainsKey(command.Parameters[0].TypeName),
+            () => new DslValidationException(
+                $"Capability '{capability.Key}' targets unknown type '{command.Parameters[0].TypeName}'.",
+                capability.Line));
+        return true;
+    }
+
+    private static IEnumerable<DslStatement> Flatten(IReadOnlyList<DslStatement> statements) =>
+        statements.SelectMany(FlattenStatement);
+
+    private static IEnumerable<DslStatement> FlattenStatement(DslStatement statement) =>
+        new[] { statement }.Concat(NestedBranches(statement).SelectMany(Flatten));
+
+    // Вложенные ветви есть только у if: проверки в обеих ветвях участвуют в валидации.
+    private static IEnumerable<IReadOnlyList<DslStatement>> NestedBranches(DslStatement statement) =>
+        new[] { statement as DslIfStatement }
+            .Where(conditional => conditional is not null)
+            .Select(conditional => new[] { conditional!.Then, conditional.Else })
+            .SelectMany(branches => branches);
 
     private static bool HasProperty(
         string typeName,
@@ -174,14 +193,11 @@ public sealed class DslCompiler
         bool DeclaredBy(string name) =>
             interfaces.TryGetValue(name, out var contract) && contract.Properties.Any(Matches);
 
-        if (!objects.TryGetValue(typeName, out var definition))
-        {
-            return DeclaredBy(typeName);
-        }
-
-        return definition.Properties.Any(Matches) ||
-               string.Equals(propertyName, "Team", StringComparison.OrdinalIgnoreCase) ||
-               definition.Implements.Any(DeclaredBy);
+        return objects.TryGetValue(typeName, out var definition) &&
+                   (definition.Properties.Any(Matches) ||
+                    string.Equals(propertyName, "Team", StringComparison.OrdinalIgnoreCase) ||
+                    definition.Implements.Any(DeclaredBy)) ||
+               !objects.ContainsKey(typeName) && DeclaredBy(typeName);
     }
 
     private CompiledGame CompileValidated(DslGame game, string behaviorFingerprint)
@@ -238,29 +254,40 @@ public sealed class DslCompiler
 
         CapabilityBinding DescribeCapability(DslCapability capability)
         {
-            if (capability.PolicyTarget is { } target)
-            {
-                return new CapabilityBinding(
-                    new CapabilityDefinition(capability.Key, ParameterNames: ObjectPolicy.TargetParameters),
-                    registrations =>
-                    {
-                        var bind = _policies.ValueOr(capability.CommandName, () => new DslValidationException(
-                            $"Unknown policy '{capability.CommandName}' for '{target}'.", capability.Line));
-                        try
-                        {
-                            var policy = new ObjectPolicy(bind(objectTypesByName[target]));
-                            RegisterFactory(registrations, target, capability.Key, policy.Create);
-                        }
-                        catch (ArgumentException error)
-                        {
-                            throw new DslValidationException(
-                                $"Policy '{capability.CommandName}' on '{target}': {error.Message}", capability.Line);
-                        }
-                    });
-            }
+            CapabilityBinding binding;
+            _ = capability.PolicyTarget is { } target && DescribePolicyBinding(out binding, capability, target)
+                || DescribeCommandBinding(out binding, capability);
+            return binding;
+        }
 
+        // Политика переопределения связывается с типом объекта.
+        bool DescribePolicyBinding(out CapabilityBinding described, DslCapability capability, string target)
+        {
+            described = new CapabilityBinding(
+                new CapabilityDefinition(capability.Key, ParameterNames: ObjectPolicy.TargetParameters),
+                registrations =>
+                {
+                    var bind = _policies.ValueOr(capability.CommandName, () => new DslValidationException(
+                        $"Unknown policy '{capability.CommandName}' for '{target}'.", capability.Line));
+                    try
+                    {
+                        var policy = new ObjectPolicy(bind(objectTypesByName[target]));
+                        RegisterFactory(registrations, target, capability.Key, policy.Create);
+                    }
+                    catch (ArgumentException error)
+                    {
+                        throw new DslValidationException(
+                            $"Policy '{capability.CommandName}' on '{target}': {error.Message}", capability.Line);
+                    }
+                });
+            return true;
+        }
+
+        // Обычная capability связывается с командой и её типами-целями.
+        bool DescribeCommandBinding(out CapabilityBinding described, DslCapability capability)
+        {
             var command = commands[capability.CommandName];
-            return new CapabilityBinding(
+            described = new CapabilityBinding(
                 new CapabilityDefinition(capability.Key,
                     ParameterNames: command.Parameters.Select(parameter => parameter.Name).ToArray()),
                 registrations =>
@@ -272,6 +299,7 @@ public sealed class DslCompiler
                         RegisterFactory(registrations, type, capability.Key, factory);
                     }
                 });
+            return true;
         }
     }
 
@@ -314,9 +342,10 @@ public sealed class DslCompiler
             properties[property.Name] = CompileProperty(property);
         }
 
-        if (!string.IsNullOrWhiteSpace(@object.Team))
+        // Команда объекта указывается отдельным свойством, только если она задана.
+        foreach (var team in new[] { @object.Team }.Where(team => !string.IsNullOrWhiteSpace(team)).ToArray())
         {
-            properties["Team"] = new PropertyDefinition("Team", @object.Team);
+            properties["Team"] = new PropertyDefinition("Team", team);
         }
 
         return new ObjectTypeDefinition(@object.Name, properties.Values.ToArray());
@@ -324,27 +353,48 @@ public sealed class DslCompiler
 
     internal static IReadOnlyList<string> ResolveTargetTypes(string typeName, IReadOnlyList<DslObject> objects)
     {
-        if (objects.Any(@object => @object.Name == typeName))
+        // Целями бывают либо сам объект, либо все объекты, реализующие интерфейс.
+        IReadOnlyList<string> targets = Array.Empty<string>();
+        bool NamedOnly()
         {
-            return new[] { typeName };
+            targets = new[] { typeName };
+            return true;
         }
 
-        return objects
-            .Where(@object => @object.Implements.Contains(typeName, StringComparer.Ordinal))
-            .Select(@object => @object.Name)
-            .ToArray();
+        bool Implementers()
+        {
+            targets = objects
+                .Where(@object => @object.Implements.Contains(typeName, StringComparer.Ordinal))
+                .Select(@object => @object.Name)
+                .ToArray();
+            return true;
+        }
+
+        _ = objects.Any(@object => @object.Name == typeName) && NamedOnly() || Implementers();
+        return targets;
     }
 
     private static PropertyDefinition CompileProperty(DslProperty property)
     {
-        if (property.DefaultValue is DslCallExpression { Name: "turns" } call)
+        PropertyDefinition definition;
+        bool TurnsProperty(DslCallExpression call, out PropertyDefinition compiled)
         {
             Require.That(property.TypeName == "Angle", () => new DslValidationException(
                 $"Property '{property.Name}' requires type Angle for turns().", property.Line));
-            return new PropertyDefinition(property.Name, ParseTurns(call));
+            compiled = new PropertyDefinition(property.Name, ParseTurns(call));
+            return true;
         }
 
-        return new PropertyDefinition(property.Name, EvaluateConstant(property.DefaultValue));
+        bool DefaultProperty(out PropertyDefinition compiled)
+        {
+            compiled = new PropertyDefinition(property.Name, EvaluateConstant(property.DefaultValue));
+            return true;
+        }
+
+        _ = property.DefaultValue is DslCallExpression { Name: "turns" } call &&
+            TurnsProperty(call, out definition)
+            || DefaultProperty(out definition);
+        return definition;
     }
 
     private static object? EvaluateConstant(DslExpression? expression)

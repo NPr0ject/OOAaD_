@@ -30,11 +30,13 @@ public sealed class GameItemPropertyAccessor : IGameItemPropertyAccessor
 
     public void Write(IGameItem item, PropertyKey key, object? value)
     {
-        if (TryWrite(item, key, value))
-        {
-            return;
-        }
+        // Записавшая стратегия есть — она и пишет; иначе запись уходит в auto
+        // или отклоняется (read-only стратегия запрещает запись).
+        _ = TryWrite(item, key, value) || Flow.Once(() => WriteAuto(item, key, value));
+    }
 
+    private void WriteAuto(IGameItem item, PropertyKey key, object? value)
+    {
         Require.That(!_registry.TryResolveReader(key, out var reader), () => new NotSupportedException(
             $"Property '{key}' is read-only: strategy '{reader!.GetType().FullName}' " +
             "implements only IReadPropertyStrategy. Register an IWritePropertyStrategy " +

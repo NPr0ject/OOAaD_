@@ -15,10 +15,8 @@ public readonly struct Angle : IEquatable<Angle>
 
     public Angle(int numerator, int denominator)
     {
-        if (denominator == 0)
-        {
-            throw new ArgumentException("Angle denominator cannot be zero.", nameof(denominator));
-        }
+        Require.That(denominator != 0,
+            () => new ArgumentException("Angle denominator cannot be zero.", nameof(denominator)));
 
         // Знак знаменателя переносится на числитель: Math.Sign — это ±1 (ноль исключён выше).
         var sign = Math.Sign(denominator);

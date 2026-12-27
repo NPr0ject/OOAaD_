@@ -37,19 +37,7 @@ public static class MatchHttp
         var tokens = new Queue<string>(args);
         while (tokens.TryDequeue(out var token))
         {
-            switch (token)
-            {
-                case "--file":
-                    Require.That(tokens.TryDequeue(out var path),
-                        () => new ArgumentException("Expected a path after --file."));
-                    files.Add(path!);
-                    break;
-                case "--server":
-                    break;
-                default:
-                    hostArgs.Add(token);
-                    break;
-            }
+            TokenHandlers.GetValueOrDefault(token, AddHostArgument)(token, tokens, files, hostArgs);
         }
 
         Require.That(files.Count > 0,
@@ -102,12 +90,7 @@ public static class MatchHttp
         matches.MapGet("/commands/{sequence:long}", (string matchId, long sequence, IMatchEndpoint endpoint) =>
             HttpResponses.Found(endpoint.Find(matchId, sequence)));
         matches.MapPost("/restart", (string matchId, IMatchEndpoint endpoint) =>
-            endpoint.Restart(matchId) switch
-            {
-                RestartStatus.Restarted => Results.NoContent(),
-                RestartStatus.NotFound => Results.NotFound(),
-                _ => Results.Conflict()
-            });
+            RestartResults[endpoint.Restart(matchId)]);
     }
 
     internal static void ConfigureLocalBinding(WebApplicationBuilder builder)
@@ -190,26 +173,71 @@ public static class MatchHttp
     private static IResult Submit(string matchId, MatchCommand command, string? accountId, IMatchEndpoint endpoint)
     {
         var receipt = endpoint.Submit(matchId, command, accountId);
-        return receipt switch
+        return ReceiptResults[receipt is not null](matchId, receipt!);
+    }
+
+    /// <summary>Итог отправки команды: нет квитанции — 404.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<string, MatchReceipt, IResult>> ReceiptResults =
+        new Dictionary<bool, Func<string, MatchReceipt, IResult>>
         {
-            null => Results.NotFound(),
-            { Status: EnqueueStatus.Accepted } => Results.Accepted(
+            [false] = (_, _) => Results.NotFound(),
+            [true] = SubmitReceipt,
+        };
+
+    private static IResult SubmitReceipt(string matchId, MatchReceipt receipt) =>
+        ReceiptStatuses[receipt.Status](matchId, receipt);
+
+    /// <summary>Итог по статусу квитанции: приём — 202, отказ по валидности — 400,
+    /// переполнение очереди — 429, прочие отказы — 409.</summary>
+    private static readonly IReadOnlyDictionary<EnqueueStatus, Func<string, MatchReceipt, IResult>> ReceiptStatuses =
+        new Dictionary<EnqueueStatus, Func<string, MatchReceipt, IResult>>
+        {
+            [EnqueueStatus.Accepted] = (matchId, receipt) => Results.Accepted(
                 $"/api/matches/{Uri.EscapeDataString(matchId)}/commands/{receipt.Sequence}",
                 new { status = receipt.Status.ToString(), receipt.Sequence }),
-            { Status: EnqueueStatus.RejectedInvalid } => Results.BadRequest(new
+            [EnqueueStatus.RejectedInvalid] = (_, receipt) => Results.BadRequest(new
             {
                 status = receipt.Status.ToString(),
                 Sequence = receipt.Sequence,
                 Error = receipt.Error
             }),
-            { Status: EnqueueStatus.RejectedQueueFull } => Results.Json(
+            [EnqueueStatus.RejectedQueueFull] = (_, receipt) => Results.Json(
                 new { status = receipt.Status.ToString(), receipt.Sequence }, statusCode: 429),
-            _ => Results.Conflict(new { status = receipt.Status.ToString(), receipt.Sequence }),
+            [EnqueueStatus.RejectedDuplicate] = ConflictReceipt,
+            [EnqueueStatus.RejectedNotRunning] = ConflictReceipt,
         };
-    }
 
     private static MatchProfile Prepare(string path) =>
         new(new DslCompiler(ArenaPolicies.Bindings).CompileFile(path));
+
+    /// <summary>Разбор ключей хоста: --file добавляет DSL-файл, --server игнорируется,
+    /// прочие аргументы передаются хосту.</summary>
+    private static readonly IReadOnlyDictionary<string, Action<string, Queue<string>, List<string>, List<string>>>
+        TokenHandlers = new Dictionary<string, Action<string, Queue<string>, List<string>, List<string>>>
+        {
+            ["--file"] = (_, tokens, files, _) =>
+            {
+                Require.That(tokens.TryDequeue(out var path),
+                    () => new ArgumentException("Expected a path after --file."));
+                files.Add(path!);
+            },
+            ["--server"] = (_, _, _, _) => { },
+        };
+
+    private static void AddHostArgument(string token, Queue<string> _, List<string> __,
+        List<string> hostArgs) => hostArgs.Add(token);
+
+    /// <summary>Итог перезапуска матча: успех — 204, нет матча — 404, конфликт — 409.</summary>
+    private static readonly IReadOnlyDictionary<RestartStatus, IResult> RestartResults =
+        new Dictionary<RestartStatus, IResult>
+        {
+            [RestartStatus.Restarted] = Results.NoContent(),
+            [RestartStatus.NotFound] = Results.NotFound(),
+            [RestartStatus.Conflict] = Results.Conflict(),
+        };
+
+    private static IResult ConflictReceipt(string _, MatchReceipt receipt) =>
+        Results.Conflict(new { status = receipt.Status.ToString(), receipt.Sequence });
 
     /// <summary>Аутентифицированный режим матчей: доступ только владельцу.</summary>
     private static readonly IReadOnlyDictionary<bool, Action<WebApplication, RouteGroupBuilder, object>>

@@ -44,9 +44,7 @@ public sealed record CommandEnvelope(
         Arguments.GetValueOrDefault(name);
 
     private object? TargetArgument(string declaredName) =>
-        Arguments.TryGetValue(declaredName, out var value)
-            ? value
-            : Argument("objectId");
+        Arguments.GetValueOrDefault(declaredName, Argument("objectId"));
 }
 
 public enum EnqueueStatus

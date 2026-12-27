@@ -103,13 +103,11 @@ public static class GameScopes
 
         public void Dispose()
         {
-            if (_disposed)
-            {
-                return;
-            }
-
+            var wasDisposed = _disposed;
             _disposed = true;
-            CurrentSet(previous);
+
+            // Повторный Dispose не восстанавливает scope второй раз.
+            _ = wasDisposed || Flow.Once(() => CurrentSet(previous));
         }
     }
 }

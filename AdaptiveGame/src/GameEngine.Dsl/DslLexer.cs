@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using GameEngine.Abstractions;
 
 namespace GameEngine.Dsl;
 
@@ -112,13 +113,10 @@ public sealed class DslLexer
         return current;
     }
 
-    private bool Match(char expected)
-    {
-        if (Current != expected)
-        {
-            return false;
-        }
+    private bool Match(char expected) => Current == expected && TryAdvance();
 
+    private bool TryAdvance()
+    {
         Advance();
         return true;
     }
@@ -144,9 +142,7 @@ public sealed class DslLexer
                         Advance();
                     }
 
-                    // Символы «*/» не содержат перевода строки, поэтому их можно
-                    // пропустить сдвигом позиции без ломки счётчика строк.
-                    _position += IsAtEnd ? 0 : 2;
+                    SkipClosingMarker();
                     continue;
                 case char separator when char.IsWhiteSpace(separator):
                     Advance();
@@ -155,6 +151,16 @@ public sealed class DslLexer
 
             break;
         }
+    }
+
+    // Символы «*/» не содержат перевода строки, поэтому их можно
+    // пропустить сдвигом позиции без ломки счётчика строк.
+    private void SkipClosingMarker() => _ = !IsAtEnd && CloseBlockComment();
+
+    private bool CloseBlockComment()
+    {
+        _position += 2;
+        return true;
     }
 
     private DslToken ReadIdentifier(int line, int column)
@@ -177,18 +183,23 @@ public sealed class DslLexer
             Advance();
         }
 
-        if (!IsAtEnd && Current == '.' && char.IsDigit(Peek()))
-        {
-            Advance();
-            while (!IsAtEnd && char.IsDigit(Current))
-            {
-                Advance();
-            }
-        }
+        // Дробная часть читается только после точки и следующей за ней цифры.
+        _ = !IsAtEnd && Current == '.' && char.IsDigit(Peek()) && ReadFraction();
 
         var text = _source[start.._position];
         var value = double.Parse(text, CultureInfo.InvariantCulture);
         return new DslToken(DslTokenKind.Number, text, value, line, column);
+    }
+
+    private bool ReadFraction()
+    {
+        Advance();
+        while (!IsAtEnd && char.IsDigit(Current))
+        {
+            Advance();
+        }
+
+        return true;
     }
 
     private DslToken ReadString(int line, int column)
@@ -198,41 +209,41 @@ public sealed class DslLexer
 
         while (!IsAtEnd && Current != '"')
         {
-            if (Current == '\\')
-            {
-                Advance();
-                if (IsAtEnd)
-                {
-                    break;
-                }
-
-                var escaped = Advance();
-                builder.Append(Escape(escaped));
-                continue;
-            }
-
-            builder.Append(Advance());
+            builder.Append(ReadStringCharacter(line, column));
         }
 
-        if (IsAtEnd)
-        {
-            throw new DslParseException("Unterminated string literal.", line, column);
-        }
+        Require.That(!IsAtEnd, () => new DslParseException("Unterminated string literal.", line, column));
 
         Advance(); // closing quote
         var value = builder.ToString();
         return new DslToken(DslTokenKind.String, value, value, line, column);
     }
 
-    private static char Escape(char escaped) => escaped switch
+    private char ReadStringCharacter(int line, int column)
     {
-        'n' => '\n',
-        'r' => '\r',
-        't' => '\t',
-        '"' => '"',
-        '\\' => '\\',
-        _ => escaped
-    };
+        if (Current != '\\')
+        {
+            return Advance();
+        }
+
+        Advance();
+        // После обратной косой черты обязан следовать экранируемый символ.
+        Require.That(!IsAtEnd, () => new DslParseException("Unterminated string literal.", line, column));
+        return Escape(Advance());
+    }
+
+    // Таблица escape-последовательностей; незнакомый символ остаётся без изменений.
+    private static readonly IReadOnlyDictionary<char, char> Escapes =
+        new Dictionary<char, char>
+        {
+            ['n'] = '\n',
+            ['r'] = '\r',
+            ['t'] = '\t',
+            ['"'] = '"',
+            ['\\'] = '\\'
+        };
+
+    private static char Escape(char escaped) => Escapes.GetValueOrDefault(escaped, escaped);
 
     private DslToken ReadSymbol(int line, int column)
     {

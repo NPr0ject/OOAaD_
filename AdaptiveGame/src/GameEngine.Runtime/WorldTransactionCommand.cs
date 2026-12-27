@@ -163,14 +163,20 @@ public sealed class WorldTransactionCommand : ICommand
             random.Random?.State);
     }
 
-    private static void RestoreWorld(IGameWorld world, WorldSnapshot snapshot)
-    {
-        // Откат через узкий порт, а не через проверку конкретного типа: любой мир
-        // может реализовать IRestorableWorldState и получить полный откат
-        // (находка №9 из docs/reviewer-report.md §4.9).
-        if (world is IRestorableWorldState restorableWorld)
+    private static void RestoreWorld(IGameWorld world, WorldSnapshot snapshot) =>
+        WorldRestores[world is IRestorableWorldState](world, snapshot);
+
+    /// <summary>
+    /// Откат через узкий порт, а не через проверку конкретного типа: любой мир
+    /// может реализовать IRestorableWorldState и получить полный откат
+    /// (находка №9 из docs/reviewer-report.md §4.9).
+    /// </summary>
+    private static readonly IReadOnlyDictionary<bool, Action<IGameWorld, WorldSnapshot>> WorldRestores =
+        new Dictionary<bool, Action<IGameWorld, WorldSnapshot>>
         {
-            restorableWorld.RestoreState(
+            // Канонический мир: RestoreState восстанавливает состояние целиком —
+            // тому же пути следует SnapshotRestorer.
+            [true] = (world, snapshot) => ((IRestorableWorldState)world).RestoreState(
                 snapshot.Status,
                 snapshot.MatchmakingStatus,
                 snapshot.Mode,
@@ -184,12 +190,11 @@ public sealed class WorldTransactionCommand : ICommand
                     StringComparer.OrdinalIgnoreCase)),
                 snapshot.Destroyed,
                 snapshot.PlayerTeams,
-                snapshot.RandomState);
-            return;
-        }
+                snapshot.RandomState),
 
-        RestoreWorldThroughPorts(world, snapshot);
-    }
+            // Чужая реализация IGameWorld: восстановление только через узкие порты.
+            [false] = RestoreWorldThroughPorts,
+        };
 
     /// <summary>
     /// Копии значений свойств из снимка для записи в мир. Восстанавливать
@@ -228,24 +233,11 @@ public sealed class WorldTransactionCommand : ICommand
 
         foreach (var item in snapshot.Objects)
         {
+            var existing = objects.Find(item.Id);
+
             // Свойства известного изменяемого объекта переписываются на месте;
             // чужой или отсутствующий объект удаляется и создаётся заново.
-            switch (objects.Find(item.Id))
-            {
-                case IMutableGameItem mutable:
-                    RewriteProperties(mutable, item);
-                    continue;
-
-                case not null:
-                    objects.Remove(item.Id);
-                    break;
-            }
-
-            objects.Add(new GameItem(
-                item.Id,
-                item.Type,
-                CopyProperties(item),
-                StringComparer.OrdinalIgnoreCase));
+            ItemRestores[existing is IMutableGameItem](objects, existing!, item);
         }
 
         destroyed.Destroyed.ToArray()
@@ -273,6 +265,42 @@ public sealed class WorldTransactionCommand : ICommand
         RandomRestores[
             snapshot.RandomState is not null && random.Random is not null](random, snapshot);
     }
+
+    /// <summary>Существующий объект, который нельзя переписать на месте, удаляется перед пересозданием.</summary>
+    private static readonly IReadOnlyDictionary<bool, Action<IGameObjectStore, string>> StaleRemovals =
+        new Dictionary<bool, Action<IGameObjectStore, string>>
+        {
+            // Объект присутствует, но не IMutableGameItem: удаляется.
+            [true] = (objects, id) => objects.Remove(id),
+
+            // Объекта нет: удалять нечего.
+            [false] = (_, _) => { },
+    };
+
+    /// <summary>
+    /// Восстановление объекта: известный изменяемый объект переписывается на
+    /// месте; чужой или отсутствующий удаляется и создаётся заново.
+    /// </summary>
+    private static readonly IReadOnlyDictionary<bool, Action<IGameObjectStore, object, GameItemState>> ItemRestores =
+        new Dictionary<bool, Action<IGameObjectStore, object, GameItemState>>
+        {
+            // Известный изменяемый объект: свойства переписываются на месте,
+            // пересоздание не требуется.
+            [true] = (objects, existing, item) =>
+                RewriteProperties((IMutableGameItem)existing, item),
+
+            // Чужой или отсутствующий: существующий не-mutable удаляется,
+            // объект создаётся заново.
+            [false] = (objects, existing, item) =>
+            {
+                StaleRemovals[existing is not null](objects, item.Id);
+                objects.Add(new GameItem(
+                    item.Id,
+                    item.Type,
+                    CopyProperties(item),
+                    StringComparer.OrdinalIgnoreCase));
+            },
+    };
 
     /// <summary>Свойства снимка переписываются в живой объект по одному.</summary>
     private static void RewriteProperties(IMutableGameItem mutable, GameItemState item)

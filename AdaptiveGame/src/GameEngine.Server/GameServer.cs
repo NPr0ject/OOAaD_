@@ -261,15 +261,10 @@ public sealed class GameServer
         foreach (var game in _games.Values)
         {
             // Матч закрывается через inbox; игры без inbox получают мягкий stop.
-            switch ((Inboxes.GetValueOrDefault(game.Definition.Id), game.World.Status))
-            {
-                case ({ } inbox, _):
-                    inbox.Close();
-                    break;
-                case (_, GameStatus.Running):
-                    game.Session.RequestSoftStop();
-                    break;
-            }
+            var inbox = Inboxes.GetValueOrDefault(game.Definition.Id);
+            _ = inbox is not null || game.World.Status != GameStatus.Running ||
+                Flow.Once(game.Session.RequestSoftStop);
+            inbox?.Close();
         }
 
         foreach (var worker in _workers.Values)
@@ -404,9 +399,10 @@ public sealed class GameServer
                 var inbox = Inboxes.GetValueOrDefault(game.Definition.Id);
                 // Список игр воркер получил до блокировки. За это время
                 // Restart мог уже заменить сессию под тем же ID.
-                return inbox is not null && !ReferenceEquals(game, inbox.Game)
-                    ? new TickResult(CommandExecuted: false)
-                    : TickHeld(game, inbox);
+                TickResult? replaced = null;
+                _ = inbox is not null && !ReferenceEquals(game, inbox.Game) &&
+                    Flow.Once(() => replaced = new TickResult(CommandExecuted: false));
+                return replaced ?? TickHeld(game, inbox);
             }
         }
     }
@@ -487,10 +483,9 @@ public sealed class GameServer
         {
             lock (_sync)
             {
-                if (_stopReason == WorkerStopReason.None)
-                {
-                    _stopReason = WorkerStopReason.Soft;
-                }
+                // Повторный мягкий stop не понижает уже выставленную причину.
+                _ = _stopReason == WorkerStopReason.None &&
+                    Flow.Once(() => _stopReason = WorkerStopReason.Soft);
             }
 
             _wake.Set();

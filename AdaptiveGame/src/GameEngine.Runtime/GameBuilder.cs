@@ -325,13 +325,22 @@ public sealed class GameBuilder
     private IReadOnlyList<string>? FindParameterNames(string key)
     {
         var globalFactory = _globalCapabilities.GetValueOrDefault(key);
-        return globalFactory is not null
-            ? DeclaredParameterNames(globalFactory)
-            : _objectTypes.Values
+        return ParameterNameSources[globalFactory is not null](this, key, globalFactory!);
+    }
+
+    /// <summary>Источник объявления параметров capability: глобальная capability приоритетнее capability типа объекта.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<GameBuilder, string, CapabilityCommandFactory, IReadOnlyList<string>?>> ParameterNameSources =
+        new Dictionary<bool, Func<GameBuilder, string, CapabilityCommandFactory, IReadOnlyList<string>?>>
+        {
+            // Глобальная capability: объявление хранит её фабрика.
+            [true] = (_, _, globalFactory) => DeclaredParameterNames(globalFactory),
+
+            // Глобальной нет: первое объявление среди типов объектов с этим ключом.
+            [false] = (builder, key, _) => builder._objectTypes.Values
                 .Where(type => type.Capabilities.ContainsKey(key))
                 .Select(type => DeclaredParameterNames(type.Capabilities[key]))
-                .FirstOrDefault(names => names is not null);
-    }
+                .FirstOrDefault(names => names is not null),
+    };
 
     private static IReadOnlyList<string>? DeclaredParameterNames(CapabilityCommandFactory factory) =>
         (factory.Target as ICapabilityParameterDeclaration)?.ParameterNames;
