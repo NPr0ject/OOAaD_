@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>GameEngine.Http</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Identity.EntityFrameworkCore" Version="8.0.32" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="8.0.32" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\GameEngine.Abstractions\GameEngine.Abstractions.csproj" />
+    <ProjectReference Include="..\GameEngine.Adapters\GameEngine.Adapters.csproj" />
+    <ProjectReference Include="..\GameEngine.IoC\GameEngine.IoC.csproj" />
+    <ProjectReference Include="..\GameEngine.Dsl\GameEngine.Dsl.csproj" />
+    <ProjectReference Include="..\GameEngine.Policies.SpaceArena\GameEngine.Policies.SpaceArena.csproj" />
+    <ProjectReference Include="..\GameEngine.Runtime\GameEngine.Runtime.csproj" />
+    <ProjectReference Include="..\GameEngine.Hosting\GameEngine.Hosting.csproj" />
+    <ProjectReference Include="..\GameEngine.Server\GameEngine.Server.csproj" />
+    <ProjectReference Include="..\GameEngine.Serialization\GameEngine.Serialization.csproj" />
+  </ItemGroup>
+
+</Project>

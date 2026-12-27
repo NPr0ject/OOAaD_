@@ -1,0 +1,21 @@
+# Нормализация переводов строк: репозиторий ведётся на Windows, но текстовые
+# файлы должны одинаково выглядеть в diff и на любой машине.
+* text=auto
+
+*.cs        text eol=crlf
+*.csproj    text eol=crlf
+*.props     text eol=crlf
+*.targets   text eol=crlf
+*.sln       text eol=crlf
+*.game      text eol=crlf
+*.md        text eol=lf
+*.json      text eol=lf
+*.yml       text eol=lf
+*.yaml      text eol=lf
+
+# Бинарные артефакты и внешние зависимости преподавателя.
+*.dll       binary
+*.pdb       binary
+*.png       binary
+*.zip       binary
+*.unidraw   binary
