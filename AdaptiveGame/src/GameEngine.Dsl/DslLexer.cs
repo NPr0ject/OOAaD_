@@ -66,16 +66,11 @@ public sealed class DslLexer
     {
         var tokens = new List<DslToken>();
 
+        SkipTrivia();
         while (!IsAtEnd)
         {
-            SkipTrivia();
-
-            if (IsAtEnd)
-            {
-                break;
-            }
-
             tokens.Add(ReadToken());
+            SkipTrivia();
         }
 
         tokens.Add(new DslToken(DslTokenKind.EndOfFile, string.Empty, null, _line, _column));
@@ -85,12 +80,9 @@ public sealed class DslLexer
     private DslToken ReadToken()
     {
         var current = Current;
-        foreach (var rule in TokenRules)
+        foreach (var rule in TokenRules.Where(rule => rule.Starts(current)))
         {
-            if (rule.Starts(current))
-            {
-                return rule.Read(this, _line, _column);
-            }
+            return rule.Read(this, _line, _column);
         }
 
         return ReadSymbol(_line, _column);
@@ -135,38 +127,30 @@ public sealed class DslLexer
     {
         while (!IsAtEnd)
         {
-            if (char.IsWhiteSpace(Current))
+            switch (Current)
             {
-                Advance();
-                continue;
-            }
+                case '/' when Peek() == '/':
+                    while (!IsAtEnd && Current != '\n')
+                    {
+                        Advance();
+                    }
 
-            if (Current == '/' && Peek() == '/')
-            {
-                while (!IsAtEnd && Current != '\n')
-                {
-                    Advance();
-                }
-
-                continue;
-            }
-
-            if (Current == '/' && Peek() == '*')
-            {
-                Advance();
-                Advance();
-                while (!IsAtEnd && !(Current == '*' && Peek() == '/'))
-                {
-                    Advance();
-                }
-
-                if (!IsAtEnd)
-                {
+                    continue;
+                case '/' when Peek() == '*':
                     Advance();
                     Advance();
-                }
+                    while (!IsAtEnd && !(Current == '*' && Peek() == '/'))
+                    {
+                        Advance();
+                    }
 
-                continue;
+                    // Символы «*/» не содержат перевода строки, поэтому их можно
+                    // пропустить сдвигом позиции без ломки счётчика строк.
+                    _position += IsAtEnd ? 0 : 2;
+                    continue;
+                case char separator when char.IsWhiteSpace(separator):
+                    Advance();
+                    continue;
             }
 
             break;
@@ -223,15 +207,7 @@ public sealed class DslLexer
                 }
 
                 var escaped = Advance();
-                builder.Append(escaped switch
-                {
-                    'n' => '\n',
-                    'r' => '\r',
-                    't' => '\t',
-                    '"' => '"',
-                    '\\' => '\\',
-                    _ => escaped
-                });
+                builder.Append(Escape(escaped));
                 continue;
             }
 
@@ -247,6 +223,16 @@ public sealed class DslLexer
         var value = builder.ToString();
         return new DslToken(DslTokenKind.String, value, value, line, column);
     }
+
+    private static char Escape(char escaped) => escaped switch
+    {
+        'n' => '\n',
+        'r' => '\r',
+        't' => '\t',
+        '"' => '"',
+        '\\' => '\\',
+        _ => escaped
+    };
 
     private DslToken ReadSymbol(int line, int column)
     {
