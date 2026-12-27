@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using GameEngine.Abstractions;
 using GameEngine.Runtime;
+using GameEngine.Serialization;
 
 namespace GameEngine.Server;
 
@@ -178,6 +179,46 @@ public sealed class MatchLifecycle : IMatchEndpoint, IDisposable
 
     /// <summary>Номер воркера, за которым закреплён матч; -1, если матч снят.</summary>
     public int PlacementOf(string matchId) => _server.PlacementOf(matchId);
+
+    /// <summary>Состояние игрового сервера: readiness и админ-эндпоинты.</summary>
+    public ServerState ServerState => _server.State;
+
+    /// <summary>Идентификаторы прикреплённых матчей: обход для админ-dump.</summary>
+    public IReadOnlyCollection<string> MatchIds => _server.GameIds;
+
+    /// <summary>Снимок матча для админ-dump: null, если матча нет. Читается под
+    /// замком матча, как и при рестарте, поэтому тик не пересекается со снимком.</summary>
+    public GameSnapshot? Capture(string matchId)
+    {
+        lock (_lifecycle)
+        {
+            var inbox = _server.Inboxes.GetValueOrDefault(matchId);
+            return inbox is null ? null : CaptureHeld(inbox);
+        }
+    }
+
+    private static GameSnapshot CaptureHeld(MatchInbox inbox)
+    {
+        lock (inbox.Gate)
+        {
+            return inbox.Game.Session.Snapshot();
+        }
+    }
+
+    /// <summary>Восстановление матча из внешнего снимка (админ-dump/restore):
+    /// текущая сессия останавливается, порядок очереди и идемпотентность сохраняются.</summary>
+    public RestartStatus RestartFrom(string matchId, GameSnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        lock (_lifecycle)
+        {
+            RestartStatus? status = null;
+            _ = _closing != 0 || Flow.Once(() =>
+                status = _server.Inboxes.GetValueOrDefault(matchId)?.RestartFrom(_server, snapshot)
+                    ?? RestartStatus.NotFound);
+            return status ?? RestartStatus.Conflict;
+        }
+    }
 
     public RestartStatus Restart(string matchId)
     {

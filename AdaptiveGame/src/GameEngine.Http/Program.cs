@@ -79,6 +79,8 @@ internal static class HttpEntry
 
         var app = builder.Build();
         MapDashboard(app, gameId: Path.GetFileNameWithoutExtension(gameFile));
+        OperationsHttp.MapOperationsEndpoints(app);
+        AdminHttp.MapAdminEndpoints(app);
         await app.RunAsync();
         return 0;
     }

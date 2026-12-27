@@ -132,6 +132,23 @@ public sealed class CommandQueue
         }
     }
 
+    /// <summary>
+    /// Освобождает ключ идемпотентности после извлечения команды на исполнение.
+    /// Окно дедупликации защищает от накопления <b>ожидающих</b> команд: пока
+    /// команда в очереди, повтор с тем же ключом отклоняется. Периодический
+    /// источник (авто-тик, см. <see cref="GameSession.EnableAutoTick"/>) после
+    /// исполнения обязан иметь возможность поставить следующий тик, поэтому
+    /// маркер авто-тика освобождает свой ключ; для прикладных команд окно
+    /// работает как прежде.
+    /// </summary>
+    internal void ReleaseKey(string idempotencyKey)
+    {
+        lock (_sync)
+        {
+            _knownKeys.Remove(idempotencyKey);
+        }
+    }
+
     public IReadOnlyList<CommandEnvelope> Snapshot()
     {
         lock (_sync)

@@ -61,7 +61,19 @@ public static class AccountHttp
         {
             await using var scope = app.Services.CreateAsyncScope();
             await scope.ServiceProvider.GetRequiredService<AccountDatabase>().Database.EnsureCreatedAsync();
+
+            // Явная цепочка промежуточных слоёв: аутентификация и лимит запросов
+            // должны выполниться до авторизации, авторизация — до эндпоинтов.
+            app.UseRouting();
+            app.UseAuthentication();
+            var limits = new ThrottleOptions();
+            app.UseRequestThrottle(http => http.User?.Identity?.Name,
+                new TokenBucketThrottle(limits.Capacity, limits.RefillRate));
+            app.UseAuthorization();
+
             MatchEndpointSets[withMatches](app);
+            OperationsHttp.MapOperationsEndpoints(app);
+            AdminHttp.MapAdminEndpoints(app, requireAuthorization: true);
         }
         catch
         {
