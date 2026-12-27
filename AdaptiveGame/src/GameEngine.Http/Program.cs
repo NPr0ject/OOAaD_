@@ -81,6 +81,8 @@ internal static class HttpEntry
         MapDashboard(app, gameId: Path.GetFileNameWithoutExtension(gameFile));
         OperationsHttp.MapOperationsEndpoints(app);
         AdminHttp.MapAdminEndpoints(app);
+        // Фоновый насос: исполняет тики, пока игра Running; темп задаёт авто-тик.
+        _ = SessionPump.Start(runtime, app.Lifetime.ApplicationStopping);
         await app.RunAsync();
         return 0;
     }
@@ -88,10 +90,15 @@ internal static class HttpEntry
     private static void MapDashboard(WebApplication app, string gameId)
     {
         app.MapGet("/", () => Results.Text(DashboardPage.HtmlDashboard, "text/html; charset=utf-8"));
+        app.MapGet("/arena", () => Results.Text(ArenaPage.HtmlArena, "text/html; charset=utf-8"));
+        app.MapGet("/favicon.ico", () => Results.NoContent());
 
         app.MapGet("/api/health", (GameHttpRuntime game) => Results.Ok(new { status = "ok", game = gameId }));
 
         app.MapGet("/api/state", (GameHttpRuntime game) => Results.Ok(game.State()));
+
+        // Лента событий после индекса: арена докачивает только новое.
+        app.MapGet("/api/events", (GameHttpRuntime game, int after) => Results.Ok(game.Events(after)));
 
         app.MapPost("/api/commands", (CommandRequest request, GameHttpRuntime game) =>
         {

@@ -88,6 +88,8 @@ public static class OperationsHttp
 
     private static IResult StartAutoTick(GameHttpRuntime game, AutoTickRequest request)
     {
+        // Повторное включение не ошибка: таймер перезапускается с новым интервалом.
+        _ = game.Session.IsAutoTickEnabled && Flow.Once(game.Session.DisableAutoTick);
         game.Session.EnableAutoTick(TimeSpan.FromMilliseconds(request.IntervalMs));
         return Results.Ok(new { enabled = true, request.IntervalMs });
     }

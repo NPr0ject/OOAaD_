@@ -24,12 +24,25 @@ public sealed record GameHttpState(
     MatchmakingStatus MatchmakingStatus,
     string? WinnerTeam,
     IReadOnlyList<GameHttpObject> Objects,
-    int QueueCount = 0);
+    int QueueCount = 0,
+    bool AutoTick = false);
 
 public sealed record CommandRequest(
     string Key,
     Dictionary<string, JsonElement>? Arguments,
     string? IdempotencyKey);
+
+/// <summary>Событие для HTTP-клиента: индекс — позиция в полной ленте движка,
+/// клиент по нему докачивает только новое. Данные предварительно упрощены до
+/// JSON-безопасных значений.</summary>
+public sealed record GameHttpEvent(
+    int Index,
+    string Type,
+    string Message,
+    IReadOnlyDictionary<string, object?> Data);
+
+/// <summary>Ответ ленты событий: полная длина ленты и события после заданного индекса.</summary>
+public sealed record GameHttpEventFeed(int Total, IReadOnlyList<GameHttpEvent> Events);
 
 /// <summary>
 /// HTTP-facing facade over one GameHost. Kept separate from endpoint mapping so
@@ -39,6 +52,7 @@ public sealed class GameHttpRuntime
 {
     private readonly GameHost _host;
     private readonly string _source;
+    private readonly InMemoryGameEventSink _events;
 
     public GameHttpRuntime(string gameId, string source)
     {
@@ -46,6 +60,7 @@ public sealed class GameHttpRuntime
         ArgumentException.ThrowIfNullOrWhiteSpace(source);
         _source = source;
 
+        _events = new InMemoryGameEventSink();
         _host = new GameHost(BuildMatch(gameId));
         _host.Session.Start();
     }
@@ -54,7 +69,7 @@ public sealed class GameHttpRuntime
     {
         var compiled = new DslCompiler(ArenaPolicies.Bindings).Compile(_source);
         var adapters = AdapterFactoryBuilder.Create(typeof(MovementPolicies).Assembly);
-        return new GameBuilder(gameId, adapters, new InMemoryGameEventSink())
+        return new GameBuilder(gameId, adapters, _events)
             .WithCompiledGame(compiled)
             .Build();
     }
@@ -62,6 +77,12 @@ public sealed class GameHttpRuntime
     public GameSession Session => _host.Session;
 
     public GameSnapshot Snapshot() => _host.Snapshot();
+
+    /// <summary>Статус мира без построения полного состояния: для насоса тиков.</summary>
+    public GameStatus CurrentStatus => _host.Session.World.Status;
+
+    /// <summary>Включён ли авто-тик: источник периодических маркер-команд в очереди.</summary>
+    public bool IsAutoTickEnabled => _host.Session.IsAutoTickEnabled;
 
     public string SnapshotJson() => GameSnapshotSerializer.ToJson(_host.Snapshot());
 
@@ -108,6 +129,47 @@ public sealed class GameHttpRuntime
 
     public TickResult Tick() => _host.Session.Tick();
 
+    /// <summary>
+    /// Лента событий после заданного индекса: полная длина и хвост не длиннее
+    /// <see cref="EventFeedLimit"/>. Данные события упрощаются до JSON-безопасных
+    /// значений (векторы и дроби заменяются строковым представлением).
+    /// </summary>
+    public GameHttpEventFeed Events(int after)
+    {
+        // -1 означает «вся лента с самого начала».
+        Require.That(after >= -1, () => new ArgumentOutOfRangeException(nameof(after)));
+        var snapshot = _events.CopyEvents();
+        var recent = snapshot
+            .Select((gameEvent, index) => (gameEvent, index))
+            .Where(pair => pair.index > after)
+            .TakeLast(EventFeedLimit)
+            .Select(pair => new GameHttpEvent(
+                pair.index,
+                pair.gameEvent.Type,
+                pair.gameEvent.Message,
+                EventData(pair.gameEvent.Data)))
+            .ToArray();
+        return new GameHttpEventFeed(snapshot.Count, recent);
+    }
+
+    /// <summary>Максимальный размер хвоста ленты в одном ответе.</summary>
+    private const int EventFeedLimit = 100;
+
+    /// <summary>Данные события: примитивы остаются, прочее — строкой (JSON-безопасно).</summary>
+    private static IReadOnlyDictionary<string, object?> EventData(IReadOnlyDictionary<string, object?>? data) =>
+        (data ?? new Dictionary<string, object?>()).ToDictionary(
+            pair => pair.Key,
+            pair => JsonSafe[pair.Value is null or string or int or long or double or bool](pair.Value),
+            StringComparer.Ordinal);
+
+    /// <summary>Приведение значения к JSON-безопасному виду.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<object?, object?>> JsonSafe =
+        new Dictionary<bool, Func<object?, object?>>
+        {
+            [true] = value => value,
+            [false] = value => value?.ToString(),
+        };
+
     public GameHttpState State()
     {
         var world = _host.Session.World;
@@ -126,7 +188,8 @@ public sealed class GameHttpRuntime
                     world.IsDestroyed(item.Id),
                     item.Properties))
                 .ToArray(),
-            _host.Session.Queue.Count);
+            _host.Session.Queue.Count,
+            _host.Session.IsAutoTickEnabled);
     }
 
     public static IReadOnlyDictionary<string, object?> FromArguments(
