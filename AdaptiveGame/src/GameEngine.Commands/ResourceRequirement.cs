@@ -7,22 +7,15 @@ internal sealed class ResourceRequirement<T>(string name, Func<T, int> read)
 {
     public int ValidateAmount(int amount)
     {
-        if (amount <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(amount), $"{name} amount must be positive.");
-        }
-
+        Require.That(amount > 0, () => new ArgumentOutOfRangeException(
+            nameof(amount), $"{name} amount must be positive."));
         return amount;
     }
 
-    public void EnsureAvailable(T adapter, IGameItem item, int amount)
-    {
-        if (read(adapter) < amount)
-        {
-            throw new CommandRejectedException(
-                $"Object '{item.Id}' has {read(adapter)} {name.ToLowerInvariant()}, but {amount} is required.");
-        }
-    }
+    public void EnsureAvailable(T adapter, IGameItem item, int amount) =>
+        Require.That(read(adapter) >= amount, () => new CommandRejectedException(
+            $"Object '{item.Id}' has {read(adapter)} {name.ToLowerInvariant()}, " +
+            $"but {amount} is required."));
 }
 
 internal static class ResourceRequirements

@@ -1,3 +1,4 @@
+using GameEngine.Abstractions;
 using GameEngine.Runtime;
 
 namespace GameEngine.Serialization;
@@ -59,28 +60,23 @@ public sealed class HotMigrationReplica
 
         if (delta.TargetSequence <= _snapshot.Sequence)
         {
-            if (_appliedTargets.Contains(delta.TargetSequence))
-            {
-                return DeltaApplyStatus.Duplicate;
-            }
-
-            throw new HotMigrationGapException(
-                $"Delta target sequence {delta.TargetSequence} is older than the replica " +
-                $"sequence {_snapshot.Sequence} and was not applied; request a full snapshot.",
-                _snapshot.Sequence,
-                delta.BaseSequence,
-                delta.TargetSequence);
+            Require.That(_appliedTargets.Contains(delta.TargetSequence),
+                () => new HotMigrationGapException(
+                    $"Delta target sequence {delta.TargetSequence} is older than the replica " +
+                    $"sequence {_snapshot.Sequence} and was not applied; request a full snapshot.",
+                    _snapshot.Sequence,
+                    delta.BaseSequence,
+                    delta.TargetSequence));
+            return DeltaApplyStatus.Duplicate;
         }
 
-        if (delta.BaseSequence != _snapshot.Sequence)
-        {
-            throw new HotMigrationGapException(
+        Require.That(delta.BaseSequence == _snapshot.Sequence,
+            () => new HotMigrationGapException(
                 $"Delta gap: replica sequence is {_snapshot.Sequence}, " +
                 $"delta starts at {delta.BaseSequence}; request a full snapshot.",
                 _snapshot.Sequence,
                 delta.BaseSequence,
-                delta.TargetSequence);
-        }
+                delta.TargetSequence));
 
         var next = GameSnapshotDeltaFactory.Apply(delta, _snapshot);
         SnapshotRestorer.Restore(next, Session, MigrationMode.Hot, MigrationOptions.Strict);

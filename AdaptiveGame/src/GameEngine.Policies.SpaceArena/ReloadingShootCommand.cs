@@ -40,10 +40,11 @@ public sealed class ReloadingShootCommand : ICommand
     {
         var tick = _state.Tick;
         // JSON восстанавливает числовые свойства как double.
-        if (_shooter.Properties.TryGetValue(ReadyAt, out var readyAt) && tick < Convert.ToInt32(readyAt))
-        {
-            throw new CommandRejectedException($"Object '{_shooter.Id}' is reloading until tick {readyAt}.");
-        }
+        Require.That(
+            !_shooter.Properties.TryGetValue(ReadyAt, out var readyAt) ||
+            tick >= Convert.ToInt32(readyAt),
+            () => new CommandRejectedException(
+                $"Object '{_shooter.Id}' is reloading until tick {readyAt}."));
 
         var next = checked(tick + _reloadTicks);
         _shot.Execute();

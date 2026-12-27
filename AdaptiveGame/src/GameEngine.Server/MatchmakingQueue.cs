@@ -33,10 +33,8 @@ public sealed class MatchmakingQueue(string? defaultRulesHash = null, Func<Lobby
         lock (_tickets)
         {
             var number = Join(accountId, defaultRulesHash, defaultMode);
-            if (defaultRulesHash is not null)
-            {
-                TryPair(defaultRulesHash, defaultMode);
-            }
+            // Новая заявка сразу участвует в подборе.
+            _ = defaultRulesHash is not null && TryPair(defaultRulesHash, defaultMode) is not null;
             return number;
         }
     }
@@ -45,18 +43,15 @@ public sealed class MatchmakingQueue(string? defaultRulesHash = null, Func<Lobby
     {
         lock (_tickets)
         {
-            if (_ready.TryGetValue(accountId, out var ready))
+            if (_ready.TryGetValue(accountId, out var ready) || !_tickets.TryGetValue(accountId, out var ticket))
             {
                 return ready;
             }
-            if (!_tickets.TryGetValue(accountId, out var ticket))
-            {
-                return null;
-            }
-            if (ticket.Lobby is null && ticket.RulesHash is { } rulesHash)
-            {
-                PairWaiting(rulesHash, ticket.Mode, ticket);
-            }
+
+            // Заявка могла дождаться пары, пока её не опрашивали.
+            _ = ticket.Lobby is not null || ticket.RulesHash is not { } rulesHash ||
+                PairWaiting(rulesHash, ticket.Mode, ticket) is not null;
+
             return ticket.Lobby is { } lobby
                 ? new LobbyInvitation(lobby.Id, ticket.Accepted, false) { Mode = lobby.Mode }
                 : null;
@@ -73,11 +68,8 @@ public sealed class MatchmakingQueue(string? defaultRulesHash = null, Func<Lobby
         lock (_tickets)
         {
             var number = JoinCore(accountId, rulesHash, mode);
-            if (number is null)
-            {
-                return null;
-            }
-            TryPair(rulesHash, mode);
+            // Пара собирается только при успешной заявке.
+            _ = number is not null && TryPair(rulesHash, mode) is not null;
             return number;
         }
     }
@@ -85,10 +77,8 @@ public sealed class MatchmakingQueue(string? defaultRulesHash = null, Func<Lobby
     private long Join(string accountId, string? rulesHash, string? mode)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(accountId);
-        if (rulesHash is not null)
-        {
-            ArgumentException.ThrowIfNullOrWhiteSpace(rulesHash);
-        }
+        // Ненулевой hash проверяется как обычная строка.
+        _ = rulesHash is null || ValidateRulesHash(rulesHash);
         lock (_tickets)
         {
             return JoinCore(accountId, rulesHash, mode)
@@ -96,15 +86,23 @@ public sealed class MatchmakingQueue(string? defaultRulesHash = null, Func<Lobby
         }
     }
 
+    private static bool ValidateRulesHash(string rulesHash)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(rulesHash);
+        return true;
+    }
+
     // Caller holds the queue lock.
     private long? JoinCore(string accountId, string? rulesHash, string? mode)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(accountId);
-        if (_tickets.TryGetValue(accountId, out var ticket))
+        switch (_tickets.TryGetValue(accountId, out var ticket))
         {
-            return ticket.Mode == mode && (rulesHash is null || ticket.RulesHash == rulesHash)
-                ? ticket.Number
-                : null;
+            case true when ticket.Mode == mode && (rulesHash is null || ticket.RulesHash == rulesHash):
+                return ticket.Number;
+            case true:
+                // Повторная заявка с другой конфигурацией не проходит.
+                return null;
         }
 
         var rating = ratings?.GetRating(accountId) ?? 1000;
@@ -133,29 +131,32 @@ public sealed class MatchmakingQueue(string? defaultRulesHash = null, Func<Lobby
             .Select(t => (Ticket: t, Window: _window.MaxDifference(now - t.JoinedAt)))
             .ToArray();
 
-        foreach (var (first, firstWindow) in waiting)
+        foreach (var (first, firstWindow) in waiting.Where(pair => pair.Ticket.Lobby is null))
         {
-            if (first.Lobby is not null)
+            var (second, secondWindow) = waiting.FirstOrDefault(candidate =>
+                candidate.Ticket.Number > first.Number && candidate.Ticket.Lobby is null &&
+                Math.Abs((long)first.Rating - candidate.Ticket.Rating) <= Math.Min(firstWindow, candidate.Window));
+
+            switch ((second, requested is null || requested.Lobby is not null))
             {
-                continue;
-            }
-            foreach (var (second, secondWindow) in waiting)
-            {
-                if (second.Number <= first.Number || second.Lobby is not null ||
-                    Math.Abs((long)first.Rating - second.Rating) > Math.Min(firstWindow, secondWindow))
-                {
+                case (null, _):
                     continue;
-                }
-                var lobby = new LobbyPair(++_lastLobby, rulesHash, first.AccountId, second.AccountId, mode);
-                first.Lobby = second.Lobby = lobby;
-                if (requested is null || requested.Lobby is not null)
-                {
-                    return lobby;
-                }
-                break;
+                case ({ } partner, true):
+                    return ReservePair(first, partner, rulesHash, mode);
+                case ({ } partner, false):
+                    ReservePair(first, partner, rulesHash, mode);
+                    break;
             }
         }
         return null;
+    }
+
+    // Пара резервируется сразу: обе заявки выходят из отбора.
+    private LobbyPair ReservePair(Ticket first, Ticket second, string rulesHash, string? mode)
+    {
+        var lobby = new LobbyPair(++_lastLobby, rulesHash, first.AccountId, second.AccountId, mode);
+        first.Lobby = second.Lobby = lobby;
+        return lobby;
     }
 
     /// <summary>Только второе различное согласие возвращает готовую пару и снимает обе заявки.</summary>
@@ -196,16 +197,21 @@ public sealed class MatchmakingQueue(string? defaultRulesHash = null, Func<Lobby
     {
         lock (_tickets)
         {
-            if (_tickets.Remove(accountId, out var ticket) && ticket.Lobby is { } lobby)
-            {
-                var other = _tickets[lobby.First == accountId ? lobby.Second : lobby.First];
-                other.Lobby = null;
-                other.Accepted = false;
-                if (lobby.Mode is not null || defaultRulesHash == lobby.RulesHash)
-                {
-                    TryPair(lobby.RulesHash, lobby.Mode);
-                }
-            }
+            _ = _tickets.Remove(accountId, out var ticket) && ticket.Lobby is { } lobby &&
+                ReleasePartner(lobby, accountId);
         }
+    }
+
+    // Партнёр возвращается в очередь без согласия; подбор запускается заново,
+    // если пара могла собраться без ушедшего.
+    private bool ReleasePartner(LobbyPair lobby, string accountId)
+    {
+        var otherId = lobby.First == accountId ? lobby.Second : lobby.First;
+        var other = _tickets[otherId];
+        other.Lobby = null;
+        other.Accepted = false;
+        var rePair = lobby.Mode is not null || defaultRulesHash == lobby.RulesHash;
+        _ = !rePair || TryPair(lobby.RulesHash, lobby.Mode) is not null;
+        return true;
     }
 }

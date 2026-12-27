@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using GameEngine.Abstractions;
 using GameEngine.Commands;
 using GameEngine.IoC;
@@ -22,10 +23,125 @@ public sealed class GameSession
 
     // Стратегия реакции на решение обработчика исключений: вместо цепочки if
     // по значениям ExceptionHandlingAction — словарь action → обработчик.
-    private static readonly IReadOnlyDictionary<ExceptionHandlingAction, Func<GameSession, CommandEnvelope, Exception, TickResult>> FailureActions =
-        new Dictionary<ExceptionHandlingAction, Func<GameSession, CommandEnvelope, Exception, TickResult>>
+    private static readonly IReadOnlyDictionary<ExceptionHandlingAction, Func<GameSession, CommandEnvelope, Exception, TickResult?>> FailureActions =
+        new Dictionary<ExceptionHandlingAction, Func<GameSession, CommandEnvelope, Exception, TickResult?>>
         {
+            // «Записать в журнал и продолжить»: сбой фиксируется, исполнение
+            // игры не прерывается.
             [ExceptionHandlingAction.LogAndDrop] = (session, envelope, exception) => session.LogAndDrop(envelope, exception),
+
+            // Retry отрабатывает catch-фильтром: сюда решение не доходит.
+            [ExceptionHandlingAction.Retry] = (_, _, _) => null,
+
+            // Escalate: проброс исходного исключения с сохранением стека.
+            [ExceptionHandlingAction.Escalate] = (_, _, exception) => Rethrow(exception),
+        };
+
+    /// <summary>Проброс без обёртки: стек исходного исключения сохраняется.</summary>
+    private static TickResult? Rethrow(Exception exception)
+    {
+        ExceptionDispatchInfo.Capture(exception).Throw();
+        return null;
+    }
+
+    // Решение обработчика вычисляется один раз на каждое (исключение, попытку):
+    // catch-фильтр Retry и catch-блок читают один кеш, поэтому Decide вызывается
+    // однократно.
+    private Exception? _decidedException;
+    private int _decidedAttempt = -1;
+    private ExceptionHandlingAction _decidedAction;
+
+    private bool TryDecide(
+        Exception exception,
+        string commandKey,
+        int attempt,
+        out ExceptionHandlingAction decision)
+    {
+        if (_decidedException != exception || _decidedAttempt != attempt)
+        {
+            _decidedException = exception;
+            _decidedAttempt = attempt;
+            _decidedAction = _exceptionHandler?.Decide(
+                new FailedCommandView(commandKey), exception, attempt)
+                ?? ExceptionHandlingAction.Escalate;
+        }
+
+        decision = _decidedAction;
+        return true;
+    }
+
+    /// <summary>Мягкий stop завершается на опустевшей очереди.</summary>
+    private static readonly IReadOnlyDictionary<bool, Action<GameSession>> SoftStopDrain =
+        new Dictionary<bool, Action<GameSession>>
+        {
+            [true] = session => session.CompleteSoftStop(),
+            [false] = _ => { },
+        };
+
+    /// <summary>Исполненная команда учитывается как принятая в очередь.</summary>
+    private static readonly IReadOnlyDictionary<bool, Action<GameSession>> EnqueueAccounting =
+        new Dictionary<bool, Action<GameSession>>
+        {
+            [true] = session => session.Metrics.OnCommandEnqueued(),
+            [false] = session => session.Metrics.OnCommandRejected(),
+        };
+
+    /// <summary>При атомарном шаге команда выполняется внутри буфера событий.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<Func<ICommand>, ICommand>> StepStrategies =
+        new Dictionary<bool, Func<Func<ICommand>, ICommand>>
+        {
+            // Прямой шаг (буфера нет): команда резолвится и выполняется немедленно.
+            [true] = resolve => resolve(),
+            // Отложенный шаг: резолв вызывается уже внутри выполняемой команды,
+            // то есть внутри WorldTransactionCommand — фабрика участвует в откате.
+            [false] = resolve => new DelegateCommand(() => resolve().Execute()),
+        };
+
+    /// <summary>
+    /// Транзакционный шаг оборачивает «команда + правила» в декоратор, прямой
+    /// шаг выполняет команду как есть.
+    /// </summary>
+    private static readonly IReadOnlyDictionary<bool, Func<GameSession, ICommand, CommandEnvelope, Action>> RuleSteps =
+        new Dictionary<bool, Func<GameSession, ICommand, CommandEnvelope, Action>>
+        {
+            [true] = (session, command, envelope) => () => new WorldTransactionCommand(
+                session.World,
+                command,
+                session.Queue,
+                session.CreateRuleContext(envelope, session.StepEvents ?? session.Events),
+                session.Rules.Rules).Execute(),
+            [false] = (_, command, _) => command.Execute,
+        };
+
+    /// <summary>Правила применяются после шага только вне транзакционного режима.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<GameSession, CommandEnvelope, TickResult?>> PostStepRules =
+        new Dictionary<bool, Func<GameSession, CommandEnvelope, TickResult?>>
+        {
+            // null — правила уже применены декоратором внутри шага.
+            [true] = (_, _) => null,
+            [false] = (session, envelope) => session.ApplyRules(envelope),
+        };
+
+    /// <summary>Финальный статус мира — только учёт, без публикации событий.</summary>
+    private static readonly IReadOnlyDictionary<bool, Action<GameSession>> StopPaths =
+        new Dictionary<bool, Action<GameSession>>
+        {
+            [true] = session =>
+            {
+                var state = (IGameState)session.World;
+                session.Metrics.SetStatus(state.Status);
+                session._metricsRegistry?.Unregister(session.Metrics.SessionId);
+            },
+            [false] = session =>
+            {
+                session.World.Status = GameStatus.Stopped;
+                session.Metrics.SetStatus(session.World.Status);
+                session.Metrics.SetQueueCount(session.Queue.Count);
+                session._metricsRegistry?.Unregister(session.Metrics.SessionId);
+                session.Events.Publish(new GameEvent(
+                    "GameStopped",
+                    $"Game '{session.Definition.Id}' stopped; snapshot can restore it later."));
+            },
         };
 
     public GameSession(
@@ -100,23 +216,20 @@ public sealed class GameSession
 
     public void Start()
     {
-        if (_initialized)
+        switch (true)
         {
-            if (World.Status == GameStatus.Paused)
-            {
+            case var _ when _initialized && World.Status == GameStatus.Paused:
                 Resume();
                 return;
-            }
 
-            throw new InvalidOperationException(
-                $"Game session is already initialized (status={World.Status}). " +
-                "Use Resume for a paused game or restore a snapshot explicitly.");
-        }
+            case var _ when _initialized:
+                throw new InvalidOperationException(
+                    $"Game session is already initialized (status={World.Status}). " +
+                    "Use Resume for a paused game or restore a snapshot explicitly.");
 
-        if (World.Status is not (GameStatus.Created or GameStatus.Lobby))
-        {
-            throw new InvalidOperationException(
-                $"Cannot start a session with status {World.Status}.");
+            case var _ when World.Status is not (GameStatus.Created or GameStatus.Lobby):
+                throw new InvalidOperationException(
+                    $"Cannot start a session with status {World.Status}.");
         }
 
         new InSeparateScopeCommand(Scope, _initializationCommand).Execute();
@@ -152,24 +265,7 @@ public sealed class GameSession
     /// Состояние мира и очередь при этом сохраняются: снимок по-прежнему можно
     /// снять и восстановить.
     /// </summary>
-    public void Stop()
-    {
-        var state = (IGameState)World;
-        if (state.IsFinished)
-        {
-            Metrics.SetStatus(state.Status);
-            _metricsRegistry?.Unregister(Metrics.SessionId);
-            return;
-        }
-
-        World.Status = GameStatus.Stopped;
-        Metrics.SetStatus(World.Status);
-        Metrics.SetQueueCount(_queue.Count);
-        _metricsRegistry?.Unregister(Metrics.SessionId);
-        Events.Publish(new GameEvent(
-            "GameStopped",
-            $"Game '{Definition.Id}' stopped; snapshot can restore it later."));
-    }
+    public void Stop() => StopPaths[((IGameState)World).IsFinished](this);
 
     /// <summary>
     /// Мягкий stop: новые команды принимаются до опустошения очереди. Когда
@@ -178,12 +274,11 @@ public sealed class GameSession
     /// </summary>
     public void RequestSoftStop()
     {
-        if (World.Status != GameStatus.Running)
-        {
-            throw new InvalidOperationException(
+        Require.That(
+            World.Status == GameStatus.Running,
+            () => new InvalidOperationException(
                 $"Cannot soft-stop game '{Definition.Id}' with status {World.Status}; " +
-                $"expected {GameStatus.Running}.");
-        }
+                $"expected {GameStatus.Running}."));
 
         _softStopRequested = true;
         Events.Publish(new GameEvent(
@@ -199,49 +294,40 @@ public sealed class GameSession
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(commandKey);
 
-        if (World.Status != GameStatus.Running)
+        switch (true)
         {
-            Metrics.OnCommandRejected();
-            Metrics.SetQueueCount(_queue.Count);
-            return EnqueueResult.Rejected(
-                EnqueueStatus.RejectedNotRunning,
-                $"Game status is {World.Status}; commands are accepted only while running.");
+            // Не Running принимает только факт попытки: команда отклонена.
+            case var _ when World.Status != GameStatus.Running:
+                Metrics.OnCommandRejected();
+                Metrics.SetQueueCount(_queue.Count);
+                return EnqueueResult.Rejected(
+                    EnqueueStatus.RejectedNotRunning,
+                    $"Game status is {World.Status}; commands are accepted only while running.");
         }
 
         var result = _queue.Enqueue(Scope.Id, commandKey, arguments, idempotencyKey);
         Metrics.SetQueueCount(_queue.Count);
-
-        if (result.Accepted)
-        {
-            Metrics.OnCommandEnqueued();
-        }
-        else
-        {
-            Metrics.OnCommandRejected();
-        }
-
+        EnqueueAccounting[result.Accepted](this);
         return result;
     }
 
     public TickResult Tick()
     {
-        if (World.Status != GameStatus.Running)
+        CommandEnvelope envelope = null!;
+        switch (true)
         {
-            Metrics.SetStatus(World.Status);
-            Metrics.SetQueueCount(_queue.Count);
-            return new TickResult(CommandExecuted: false);
-        }
+            // Не Running принимает только факт попытки: тика нет.
+            case var _ when World.Status != GameStatus.Running:
+                Metrics.SetStatus(World.Status);
+                Metrics.SetQueueCount(_queue.Count);
+                return new TickResult(CommandExecuted: false);
 
-        if (!_queue.TryDequeue(out var envelope))
-        {
-            Metrics.SetQueueCount(_queue.Count);
-
-            if (_softStopRequested)
-            {
-                CompleteSoftStop();
-            }
-
-            return new TickResult(CommandExecuted: false);
+            // Попытка извлечения команды происходит один раз: guard-выражение
+            // выполняется только после проверки статуса.
+            case var _ when !_queue.TryDequeue(out envelope):
+                Metrics.SetQueueCount(_queue.Count);
+                SoftStopDrain[_softStopRequested](this);
+                return new TickResult(CommandExecuted: false);
         }
 
         Metrics.SetQueueCount(_queue.Count);
@@ -261,11 +347,8 @@ public sealed class GameSession
                     // а не по порядку ключей словаря: порядок ключей JSON не значим.
                     // Если capability не объявила имена, поведение прежнее.
                     var capability = Definition.Capabilities.FirstOrDefault(candidate =>
-                        string.Equals(candidate.Key, envelope.CommandKey, StringComparison.Ordinal));
-                    if (capability is null)
-                    {
-                        throw new CommandRejectedException($"Unknown capability '{envelope.CommandKey}'.");
-                    }
+                        string.Equals(candidate.Key, envelope.CommandKey, StringComparison.Ordinal))
+                        ?? throw new CommandRejectedException($"Unknown capability '{envelope.CommandKey}'.");
 
                     ICommand ResolveCommand() =>
                         Scope.Resolve(envelope.CommandKey, envelope.ToArguments(capability.ParameterNames))
@@ -274,30 +357,9 @@ public sealed class GameSession
 
                     // При атомарном шаге фабрика тоже может изменить мир.
                     // Вызываем её после снимка, внутри WorldTransactionCommand.
-                    var command = pending is null
-                        ? ResolveCommand()
-                        : new DelegateCommand(() => ResolveCommand().Execute());
+                    var command = StepStrategies[pending is null](ResolveCommand);
 
-                    if (IsTransactionalRules)
-                    {
-                        try
-                        {
-                            new WorldTransactionCommand(
-                                World,
-                                command,
-                                _queue,
-                                CreateRuleContext(envelope, StepEvents ?? Events),
-                                _ruleEngine.Rules).Execute();
-                        }
-                        catch (GameRuleException exception)
-                        {
-                            return ReportRuleFailure(envelope, exception);
-                        }
-                    }
-                    else
-                    {
-                        command.Execute();
-                    }
+                    RuleSteps[IsTransactionalRules](this, command, envelope)();
                 }
 
                 break;
@@ -312,26 +374,23 @@ public sealed class GameSession
                 new RejectActionCommand(Events, envelope.CommandKey, exception.Message).Execute();
                 return new TickResult(CommandExecuted: true, envelope, exception);
             }
+            catch (GameRuleException exception) when (IsTransactionalRules)
+            {
+                // Ошибка правила в транзакционном режиме: мир и очередь уже
+                // откачены декоратором, публикуется RuleFailed.
+                return ReportRuleFailure(envelope, exception);
+            }
+            catch (Exception exception) when (TryDecide(exception, envelope.CommandKey, attempt, out var retryDecision)
+                && retryDecision == ExceptionHandlingAction.Retry)
+            {
+                attempt++;
+                continue;
+            }
             catch (Exception exception)
             {
-                var decision = _exceptionHandler?.Decide(
-                    new FailedCommandView(envelope.CommandKey), exception, attempt)
-                    ?? ExceptionHandlingAction.Escalate;
-
-                // Retry продолжает цикл, известные действия dispatch'атся по
-                // таблице, всё остальное (Escalate) пробрасывается наверх.
-                if (decision == ExceptionHandlingAction.Retry)
-                {
-                    attempt++;
-                    continue;
-                }
-
-                if (FailureActions.TryGetValue(decision, out var action))
-                {
-                    return action(this, envelope, exception);
-                }
-
-                throw;
+                // Решение уже вычислено фильтром выше: Decide вызван однократно.
+                TryDecide(exception, envelope.CommandKey, attempt, out var decision);
+                return FailureActions[decision](this, envelope, exception)!;
             }
             finally
             {
@@ -342,23 +401,32 @@ public sealed class GameSession
         // Отказ действия уже обработан в цикле: здесь только успешный путь.
         World.Sequence = envelope.Sequence;
 
-        if (!IsTransactionalRules)
-        {
-            try
-            {
-                _ruleEngine.Apply(CreateRuleContext(envelope, Events));
-            }
-            catch (GameRuleException exception)
-            {
-                return ReportRuleFailure(envelope, exception);
-            }
-        }
+        // В транзакционном режиме правила применяются декоратором шага; иначе
+        // они применяются здесь, и ошибка правила уходит в отчёт без отката.
+        var ruleFailure = PostStepRules[IsTransactionalRules](this, envelope);
+        return ruleFailure ?? ExecuteStepTail(envelope, pending);
+    }
 
-        // Учёт команды: исполненной она считается только теперь — когда
-        // доведена до конца вместе с правилами. Ошибка правила уходит в
-        // ReportRuleFailure и увеличивает только CommandsFailed, поэтому одна
-        // команда никогда не попадает одновременно в CommandsExecuted и
-        // CommandsFailed (находка №10 из docs/reviewer-report.md §4.10).
+    private TickResult? ApplyRules(CommandEnvelope envelope)
+    {
+        try
+        {
+            _ruleEngine.Apply(CreateRuleContext(envelope, Events));
+            return null;
+        }
+        catch (GameRuleException exception)
+        {
+            return ReportRuleFailure(envelope, exception);
+        }
+    }
+
+    // Учёт команды: исполненной она считается только теперь — когда
+    // доведена до конца вместе с правилами. Ошибка правила уходит в
+    // ReportRuleFailure и увеличивает только CommandsFailed, поэтому одна
+    // команда никогда не попадает одновременно в CommandsExecuted и
+    // CommandsFailed (находка №10 из docs/reviewer-report.md §4.10).
+    private TickResult ExecuteStepTail(CommandEnvelope envelope, InMemoryGameEventSink? pending)
+    {
         Metrics.OnCommandExecuted();
 
         new TickCommand(World, pending ?? Events).Execute();
@@ -366,20 +434,11 @@ public sealed class GameSession
         Metrics.SetStatus(World.Status);
 
         // Доставка вне цикла Retry: сбой наблюдателя не должен повторять завершённую команду.
-        if (pending is not null)
-        {
-            foreach (var gameEvent in pending.Events)
-            {
-                Events.Publish(gameEvent);
-            }
-        }
+        pending?.Events.ToList().ForEach(Events.Publish);
 
-        // Soft stop завершается, как только очередь опустела: команда
+        // Мягкий stop завершается, как только очередь опустела: команда
         // выполнена, новых команд больше не требуется.
-        if (_softStopRequested && _queue.Count == 0)
-        {
-            CompleteSoftStop();
-        }
+        SoftStopDrain[_softStopRequested && _queue.Count == 0](this);
 
         return new TickResult(CommandExecuted: true, envelope);
     }
@@ -389,13 +448,9 @@ public sealed class GameSession
         var executed = 0;
         while (executed < maxTicks &&
                World.Status == GameStatus.Running &&
-               _queue.Count > 0)
+               _queue.Count > 0 &&
+               Tick().CommandExecuted)
         {
-            if (!Tick().CommandExecuted)
-            {
-                break;
-            }
-
             executed++;
         }
 
@@ -448,15 +503,12 @@ public sealed class GameSession
     /// </summary>
     public void MarkInitialized() => _initialized = true;
 
-    private void EnsureStatus(GameStatus expected, string operation)
-    {
-        if (World.Status != expected)
-        {
-            throw new InvalidOperationException(
+    private void EnsureStatus(GameStatus expected, string operation) =>
+        Require.That(
+            World.Status == expected,
+            () => new InvalidOperationException(
                 $"Cannot {operation} game '{Definition.Id}' with status {World.Status}; " +
-                $"expected {expected}.");
-        }
-    }
+                $"expected {expected}."));
 
     private GameRuleContext CreateRuleContext(CommandEnvelope envelope, IGameEventSink events) =>
         new(World, Scope, Adapters, events, envelope);

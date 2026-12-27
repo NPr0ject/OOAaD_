@@ -16,11 +16,9 @@ public static class ArenaPolicies
         int Count(string name)
         {
             var value = type.Properties.SingleOrDefault(p => p.Name == name)?.DefaultValue;
-            if (value is double number && number >= 0 && number <= int.MaxValue && number == Math.Truncate(number))
-            {
-                return (int)number;
-            }
-            throw new ArgumentException($"Property '{name}' must be a non-negative integer.");
+            return value is double number && number >= 0 && number <= int.MaxValue && number == Math.Truncate(number)
+                ? (int)number
+                : throw new ArgumentException($"Property '{name}' must be a non-negative integer.");
         }
 
         var reload = Count("ReloadTicks");
@@ -28,10 +26,9 @@ public static class ArenaPolicies
         {
             Count("Ammo");
         }
-        if (type.Properties.SingleOrDefault(p => p.Name == "Position")?.DefaultValue is not Vector2)
-        {
-            throw new ArgumentException("Property 'Position' requires a Vector2.");
-        }
+
+        Require.That(type.Properties.SingleOrDefault(p => p.Name == "Position")?.DefaultValue is Vector2,
+            () => new ArgumentException("Property 'Position' requires a Vector2."));
 
         return (context, item, _) =>
         {

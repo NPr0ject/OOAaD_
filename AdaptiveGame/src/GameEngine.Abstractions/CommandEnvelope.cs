@@ -29,22 +29,24 @@ public sealed record CommandEnvelope(
     /// </summary>
     public object[] ToArguments(IReadOnlyList<string>? parameterNames)
     {
-        if (parameterNames is null || parameterNames.Count == 0)
+        return parameterNames switch
         {
-            return ToArguments();
-        }
-
-        return parameterNames
-            .Select((name, index) => (object)(
-                index == 0 ? TargetArgument(name) : Argument(name))!)
-            .ToArray();
+            null or { Count: 0 } => ToArguments(),
+            _ => new[] { (object)TargetArgument(parameterNames[0])! }
+                .Concat(parameterNames
+                    .Skip(1)
+                    .Select(name => (object)Argument(name)!))
+                .ToArray()
+        };
     }
 
     private object? Argument(string name) =>
-        Arguments.TryGetValue(name, out var value) ? value : null;
+        Arguments.GetValueOrDefault(name);
 
     private object? TargetArgument(string declaredName) =>
-        Arguments.TryGetValue(declaredName, out var value) ? value : Argument("objectId");
+        Arguments.TryGetValue(declaredName, out var value)
+            ? value
+            : Argument("objectId");
 }
 
 public enum EnqueueStatus

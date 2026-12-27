@@ -82,9 +82,10 @@ public sealed class ConcreteGameTypeAnalyzer : DiagnosticAnalyzer
     private static void Analyze(
         SyntaxNodeAnalysisContext context, SyntaxNode checkedType, ImmutableHashSet<string> banned)
     {
-        var name = checkedType.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>()
-            .FirstOrDefault(candidate => banned.Contains(candidate.Identifier.ValueText));
-        if (name is not null)
+        // Первый запрещённый тип — единственная диагностика на узел (Take(1)).
+        foreach (var name in checkedType.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>()
+                     .Where(candidate => banned.Contains(candidate.Identifier.ValueText))
+                     .Take(1))
         {
             context.ReportDiagnostic(Diagnostic.Create(
                 Rule, name.Identifier.GetLocation(), name.Identifier.ValueText));
@@ -94,18 +95,13 @@ public sealed class ConcreteGameTypeAnalyzer : DiagnosticAnalyzer
     private static ImmutableHashSet<string> ResolveBannedTypes(AnalyzerOptions options, SyntaxTree tree)
     {
         var provider = options?.AnalyzerConfigOptionsProvider;
-        if (provider is not null &&
-            provider.GetOptions(tree).TryGetValue(BannedTypesOptionKey, out var raw) &&
-            !string.IsNullOrWhiteSpace(raw))
-        {
-            var custom = raw
+        return provider is not null &&
+               provider.GetOptions(tree).TryGetValue(BannedTypesOptionKey, out var raw) &&
+               !string.IsNullOrWhiteSpace(raw)
+            ? ImmutableHashSet.CreateRange(raw
                 .Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries)
                 .Select(part => part.Trim())
-                .Where(part => part.Length != 0);
-
-            return ImmutableHashSet.CreateRange(custom);
-        }
-
-        return ImmutableHashSet.CreateRange(DefaultBannedGameTypes);
+                .Where(part => part.Length != 0))
+            : ImmutableHashSet.CreateRange(DefaultBannedGameTypes);
     }
 }

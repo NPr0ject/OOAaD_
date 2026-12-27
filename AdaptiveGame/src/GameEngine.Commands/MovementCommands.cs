@@ -147,12 +147,11 @@ public sealed class CheckPositionCommand : ICommand
     public void Execute()
     {
         var position = _adapters.Create<IMovingObject>(_item).Position;
-        if (position.X < _min.X || position.Y < _min.Y ||
-            position.X > _max.X || position.Y > _max.Y)
-        {
-            throw new CommandRejectedException(
-                $"Object '{_item.Id}' position {position} is outside [{_min}; {_max}].");
-        }
+        Require.That(
+            position.X >= _min.X && position.Y >= _min.Y &&
+            position.X <= _max.X && position.Y <= _max.Y,
+            () => new CommandRejectedException(
+                $"Object '{_item.Id}' position {position} is outside [{_min}; {_max}]."));
     }
 }
 
@@ -198,11 +197,8 @@ public sealed class CheckAngularVelocityCommand : ICommand
     public void Execute()
     {
         var rotating = _adapters.Create<IRotatingObject>(_item);
-        if (rotating.AngularVelocity.IsZero)
-        {
-            throw new CommandRejectedException(
-                $"Object '{_item.Id}' cannot rotate because AngularVelocity is zero.");
-        }
+        Require.That(!rotating.AngularVelocity.IsZero, () => new CommandRejectedException(
+            $"Object '{_item.Id}' cannot rotate because AngularVelocity is zero."));
     }
 }
 

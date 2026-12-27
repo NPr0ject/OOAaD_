@@ -33,9 +33,7 @@ public static class MovementPolicies
     {
         var value = type.Properties.FirstOrDefault(p =>
             string.Equals(p.Name, property, StringComparison.OrdinalIgnoreCase))?.DefaultValue;
-        if (value is not T)
-        {
-            throw new ArgumentException($"Property '{property}' needs a default of type {typeof(T).Name}.");
-        }
+        Abstractions.Require.That(value is T, () => new ArgumentException(
+            $"Property '{property}' needs a default of type {typeof(T).Name}."));
     }
 }

@@ -105,16 +105,14 @@ public static class StateSnapshotCopier
         var copy = (Array)source.Clone();
         var elementType = source.GetType().GetElementType() ?? typeof(object);
 
-        if (elementType.IsValueType || elementType == typeof(string))
-        {
-            return copy;
-        }
-
-        var index = 0;
-        while (index < source.Length)
+        // Переписываются только элементы ссылочных типов, не строк:
+        // значимые элементы и строки Clone уже скопировал.
+        foreach (var index in Enumerable.Range(0, source.Length)
+            .Where(position =>
+                !elementType.IsValueType &&
+                elementType != typeof(string)))
         {
             copy.SetValue(Copy(source.GetValue(index)), index);
-            index++;
         }
 
         return copy;
@@ -132,28 +130,23 @@ public static class StateSnapshotCopier
 
     private static T CopyContainer<T>(T source, Action<T, T> copyEntries) where T : class
     {
-        if (CreateEmptyTarget(source) is not T target)
-        {
-            return source;
-        }
-
-        copyEntries(source, target);
-        return target;
+        var target = CreateEmptyTarget(source) as T;
+        // Наполнение отложено до появления цели: когда тип воссоздать нельзя,
+        // возвращается исходный контейнер без копирования.
+        new[] { target }
+            .Where(filled => filled is not null)
+            .ToList()
+            .ForEach(filled => copyEntries(source, filled!));
+        return target ?? source;
     }
 
     private static object CopySequence(IEnumerable source)
     {
         var type = source.GetType();
         var elementType = SequenceElementType(type);
-        var addMethod = elementType is null
-            ? null
-            : type.GetMethod(
-                "Add",
-                BindingFlags.Public | BindingFlags.Instance,
-                binder: null,
-                types: new[] { elementType },
-                modifiers: null);
-        var target = addMethod is null ? null : CreateEmptyTarget(source);
+        var addMethod = AddMethodLookups[elementType is not null](
+            type, elementType!);
+        var target = EmptyTargets[addMethod is not null](source);
 
         if (target is null || addMethod is null)
         {
@@ -170,6 +163,27 @@ public static class StateSnapshotCopier
         return target;
     }
 
+    /// <summary>Метод <c>Add</c> ищется, только когда тип элемента известен.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<Type, Type, MethodInfo?>> AddMethodLookups =
+        new Dictionary<bool, Func<Type, Type, MethodInfo?>>
+        {
+            [true] = (type, elementType) => type.GetMethod(
+                "Add",
+                BindingFlags.Public | BindingFlags.Instance,
+                binder: null,
+                types: new[] { elementType },
+                modifiers: null),
+            [false] = (_, _) => null,
+        };
+
+    /// <summary>Пустая цель нужна только под метод <c>Add</c>.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<IEnumerable, object?>> EmptyTargets =
+        new Dictionary<bool, Func<IEnumerable, object?>>
+        {
+            [true] = source => CreateEmptyTarget(source),
+            [false] = _ => null,
+        };
+
     /// <summary>
     /// Копия значения, пригодная для контейнера с известным типом элемента. Если
     /// копия перестала подходить по типу (последовательность материализована в
@@ -177,9 +191,18 @@ public static class StateSnapshotCopier
     /// контейнера снимок не подменяет молча.
     /// </summary>
     private static object? Adapt(object? copied, object? original, Type? elementType) =>
-        copied is null || elementType is null || elementType.IsInstanceOfType(copied)
-            ? copied
-            : original;
+        AdaptStrategies[
+            copied is not null &&
+            elementType is not null &&
+            !elementType.IsInstanceOfType(copied)](copied, original, elementType);
+
+    private static readonly IReadOnlyDictionary<bool, Func<object?, object?, Type?, object?>> AdaptStrategies =
+        new Dictionary<bool, Func<object?, object?, Type?, object?>>
+        {
+            // копия не подходит по типу — в контейнер пишется оригинал
+            [true] = (_, original, _) => original,
+            [false] = (copied, _, _) => copied,
+        };
 
     /// <summary>
     /// Пустой экземпляр того же типа: для контейнеров с <c>Comparer</c>
@@ -192,16 +215,27 @@ public static class StateSnapshotCopier
         var comparerProperty = type.GetProperty(
             "Comparer",
             BindingFlags.Public | BindingFlags.Instance);
+        var comparer = comparerProperty?.GetValue(source);
 
-        if (comparerProperty is not null &&
-            comparerProperty.GetValue(source) is { } comparer &&
-            type.GetConstructor(new[] { comparerProperty.PropertyType }) is { } constructor)
-        {
-            return constructor.Invoke(new[] { comparer });
-        }
-
-        return type.GetConstructor(Type.EmptyTypes)?.Invoke(null);
+        return ComparerConstructors[
+            comparerProperty is not null &&
+            comparer is not null &&
+            type.GetConstructor(new[] { comparerProperty.PropertyType }) is { }](
+                type,
+                comparerProperty!,
+                comparer)
+            ?? type.GetConstructor(Type.EmptyTypes)?.Invoke(null);
     }
+
+    /// <summary>Компаратор переносится в копию: lookup сохраняет регистрозависимость.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<Type, PropertyInfo, object?, object?>> ComparerConstructors =
+        new Dictionary<bool, Func<Type, PropertyInfo, object?, object?>>
+        {
+            [true] = (type, comparerProperty, comparer) =>
+                type.GetConstructor(new[] { comparerProperty.PropertyType })!
+                    .Invoke(new[] { comparer }),
+            [false] = (_, _, _) => null,
+        };
 
     /// <summary>Тип значения обобщённого словаря (<c>IDictionary&lt;K,V&gt;</c>).</summary>
     private static Type? DictionaryValueType(Type type) =>
@@ -215,13 +249,19 @@ public static class StateSnapshotCopier
 
     /// <summary>Тип элемента последовательности (<c>IEnumerable&lt;T&gt;</c>).</summary>
     private static Type? SequenceElementType(Type type) =>
-        type.IsArray
-            ? type.GetElementType()
-            : type.GetInterfaces()
+        ElementTypeSelectors[type.IsArray](type);
+
+    /// <summary>У массива тип элемента собственный, у последовательностей — из интерфейса.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<Type, Type?>> ElementTypeSelectors =
+        new Dictionary<bool, Func<Type, Type?>>
+        {
+            [true] = type => type.GetElementType(),
+            [false] = type => type.GetInterfaces()
                 .Prepend(type)
                 .Where(candidate =>
                     candidate.IsGenericType &&
                     candidate.GetGenericTypeDefinition() == typeof(IEnumerable<>))
                 .Select(candidate => candidate.GetGenericArguments()[0])
-                .FirstOrDefault();
+                .FirstOrDefault(),
+        };
 }

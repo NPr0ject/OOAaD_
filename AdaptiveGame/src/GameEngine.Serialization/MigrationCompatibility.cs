@@ -18,19 +18,15 @@ public static class MigrationCompatibility
             return;
         }
 
-        if (mode == MigrationMode.Hot)
-        {
-            throw new NotSupportedException(
+        Require.That(mode != MigrationMode.Hot,
+            () => new NotSupportedException(
                 "Hot migration requires an identical game definition hash. " +
-                "Use cold migration for an additive definition change.");
-        }
+                "Use cold migration for an additive definition change."));
 
-        if (options is null || !options.AllowAdditiveDefinitionChanges)
-        {
-            throw new NotSupportedException(
+        Require.That(options is not null && options.AllowAdditiveDefinitionChanges,
+            () => new NotSupportedException(
                 "Cold migration requires an identical game definition hash. " +
-                "A compatible additive change can be enabled explicitly via MigrationOptions.AllowAdditive.");
-        }
+                "A compatible additive change can be enabled explicitly via MigrationOptions.AllowAdditive."));
 
         GameIdentity.RequireMatch(snapshot.GameId, target.Id,
             () => $"Snapshot game '{snapshot.GameId}' does not match target game '{target.Id}'.");
@@ -42,13 +38,11 @@ public static class MigrationCompatibility
 
         foreach (var snapshotType in snapshot.Definition.ObjectTypes)
         {
-            if (!targetTypes.TryGetValue(snapshotType.Name, out var targetType))
-            {
-                throw new NotSupportedException(
-                    $"Cold migration rejected: target definition has no object type '{snapshotType.Name}'.");
-            }
+            Require.That(targetTypes.TryGetValue(snapshotType.Name, out var targetType),
+                () => new NotSupportedException(
+                    $"Cold migration rejected: target definition has no object type '{snapshotType.Name}'."));
 
-            var targetProperties = targetType.Properties
+            var targetProperties = targetType!.Properties
                 .Select(property => property.Name)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
@@ -69,13 +63,9 @@ public static class MigrationCompatibility
     }
 
     private static void RequireMembers<T>(IEnumerable<T> values, Func<T, bool> exists, Func<T, string> error)
+        where T : class
     {
-        foreach (var value in values)
-        {
-            if (!exists(value))
-            {
-                throw new NotSupportedException(error(value));
-            }
-        }
+        var missing = values.FirstOrDefault(value => !exists(value));
+        Require.That(missing is null, () => new NotSupportedException(error(missing!)));
     }
 }

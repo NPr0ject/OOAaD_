@@ -41,31 +41,36 @@ internal sealed class MatchInbox
         lock (Gate)
         {
             var previous = Game.Session;
-            if (Game.World.Status != GameStatus.Running || previous.Queue.Count != 0)
-            {
-                return RestartStatus.Conflict;
-            }
-
-            var snapshot = previous.Snapshot();
-            try
-            {
-                Game = server.Restart(Game.Definition.Id, snapshot);
-                // Номер последнего отказа может быть больше номера успешного шага.
-                // Его нельзя повторно выдать новой команде после восстановления.
-                if (previous.Queue.LastEnqueuedSequence > snapshot.Sequence)
-                {
-                    Game.Session.Queue.Restore([], previous.Queue.LastEnqueuedSequence,
-                        snapshot.KnownIdempotencyKeys);
-                }
-                previous.Stop();
-                return RestartStatus.Restarted;
-            }
-            finally
-            {
-                // События инициализации и останова не принадлежат следующему ходу.
-                _events.Clear();
-            }
+            return Game.World.Status == GameStatus.Running && previous.Queue.Count == 0
+                ? RestartCore(server, previous)
+                : RestartStatus.Conflict;
         }
+    }
+
+    private RestartStatus RestartCore(GameServer server, GameSession previous)
+    {
+        var snapshot = previous.Snapshot();
+        try
+        {
+            Game = server.Restart(Game.Definition.Id, snapshot);
+            // Номер последнего отказа может быть больше номера успешного шага.
+            // Его нельзя повторно выдать новой команде после восстановления.
+            _ = previous.Queue.LastEnqueuedSequence <= snapshot.Sequence ||
+                RestoreOutgoing(previous, snapshot);
+            previous.Stop();
+            return RestartStatus.Restarted;
+        }
+        finally
+        {
+            // События инициализации и останова не принадлежат следующему ходу.
+            _events.Clear();
+        }
+    }
+
+    private bool RestoreOutgoing(GameSession previous, GameSnapshot snapshot)
+    {
+        Game.Session.Queue.Restore([], previous.Queue.LastEnqueuedSequence, snapshot.KnownIdempotencyKeys);
+        return true;
     }
 
     public bool CanAccess(string? accountId) =>
@@ -82,33 +87,42 @@ internal sealed class MatchInbox
 
     public MatchReceipt? Submit(MatchCommand command, string? accountId)
     {
-        if (string.IsNullOrWhiteSpace(command.Key) || string.IsNullOrWhiteSpace(command.ObjectId)
-            || string.IsNullOrWhiteSpace(command.IdempotencyKey))
-        {
-            return new MatchReceipt(EnqueueStatus.RejectedInvalid, null);
-        }
-
         // Под Gate проверяем текущий мир до валидации DSL и резервирования ключа.
-        if (!CanControl(accountId, command.ObjectId))
+        switch ((command, accountId))
         {
-            return null;
+            case { } when string.IsNullOrWhiteSpace(command.Key) ||
+                string.IsNullOrWhiteSpace(command.ObjectId) ||
+                string.IsNullOrWhiteSpace(command.IdempotencyKey):
+                return new MatchReceipt(EnqueueStatus.RejectedInvalid, null);
+
+            case { } when !CanControl(accountId, command.ObjectId):
+                return null;
         }
 
-        var arguments = command.Arguments is null
-            ? new Dictionary<string, object?>(StringComparer.Ordinal)
-            : new Dictionary<string, object?>(command.Arguments, StringComparer.Ordinal);
+        // Копия аргументов: валидация DSL не должна видеть чужой словарь.
+        var arguments = command.Arguments?.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal)
+            ?? new Dictionary<string, object?>(StringComparer.Ordinal);
         var error = Game.ValidateArguments(command.ObjectId, command.Key, arguments);
-        if (error is not null || !arguments.TryAdd("objectId", command.ObjectId))
-        {
-            return new MatchReceipt(EnqueueStatus.RejectedInvalid, null)
-                { Error = error ?? "Reserved argument 'objectId'." };
-        }
+        // Валидация DSL и резервирование objectId не проходят вместе.
+        return error is not null || !arguments.TryAdd("objectId", command.ObjectId)
+            ? new MatchReceipt(EnqueueStatus.RejectedInvalid, null)
+                { Error = error ?? "Reserved argument 'objectId'." }
+            : EnqueueAndRecord(command, arguments);
+    }
+
+    private MatchReceipt? EnqueueAndRecord(MatchCommand command, Dictionary<string, object?> arguments)
+    {
         var result = Game.Session.Enqueue(command.Key, arguments, command.IdempotencyKey);
-        if (result.Envelope is { } envelope)
-        {
-            _history[envelope.Sequence] = new MatchOutcome(envelope.Sequence, "Accepted", Game.World.Tick, [], null);
-        }
+        // Принятая команда запоминается как исход ожидания.
+        _ = result.Envelope is not { } envelope || RememberAccepted(envelope);
         return new MatchReceipt(result.Status, result.Envelope?.Sequence);
+    }
+
+    private bool RememberAccepted(CommandEnvelope envelope)
+    {
+        _history[envelope.Sequence] =
+            new MatchOutcome(envelope.Sequence, "Accepted", Game.World.Tick, [], null);
+        return true;
     }
 
     public MatchOutcome? Find(long sequence)
@@ -126,11 +140,11 @@ internal sealed class MatchInbox
     // Вызывается воркером под Gate сразу после Tick, до следующей команды.
     public void Record(TickResult result)
     {
-        if (result.Envelope is not { } envelope)
-        {
-            return;
-        }
+        _ = result.Envelope is not { } envelope || RecordOutcome(envelope, result);
+    }
 
+    private bool RecordOutcome(CommandEnvelope envelope, TickResult result)
+    {
         var status = result.Error switch
         {
             null => "Applied",
@@ -148,17 +162,22 @@ internal sealed class MatchInbox
             events, properties);
         _events.Clear();
         _history.Remove(envelope.Sequence - Game.Session.Queue.MaxSize);
+        return true;
     }
 
     public void Close()
     {
         lock (Gate)
         {
-            if (Game.World.Status == GameStatus.Running)
-            {
-                Game.Session.RequestSoftStop();
-                _events.Clear();
-            }
+            // Останов запрашивается только для живого матча.
+            _ = Game.World.Status != GameStatus.Running || RequestStopAndClear();
         }
+    }
+
+    private bool RequestStopAndClear()
+    {
+        Game.Session.RequestSoftStop();
+        _events.Clear();
+        return true;
     }
 }

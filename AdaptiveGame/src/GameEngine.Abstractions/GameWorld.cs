@@ -103,10 +103,9 @@ public sealed class GameWorld : IGameWorld, IRestorableWorldState
         _destroyed.Clear();
         _playerTeams.Clear();
 
-        if (randomState.HasValue)
-        {
-            Random.RestoreState(randomState.Value);
-        }
+        // randomState == null → RNG не трогаем; восстановление собственного
+        // текущего состояния — безопасный no-op (State всегда ненулевой).
+        Random.RestoreState(randomState ?? Random.State);
 
         Status = status;
         MatchmakingStatus = matchmakingStatus;

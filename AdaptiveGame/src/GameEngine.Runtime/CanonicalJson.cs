@@ -33,6 +33,14 @@ namespace GameEngine.Runtime;
 /// </summary>
 internal static class CanonicalJson
 {
+    /// <summary>Каноническая запись булевых значений.</summary>
+    private static readonly IReadOnlyDictionary<bool, string> BooleanText =
+        new Dictionary<bool, string>
+        {
+            [true] = "true",
+            [false] = "false",
+        };
+
     public static string Write(object? value)
     {
         var builder = new StringBuilder();
@@ -48,7 +56,7 @@ internal static class CanonicalJson
                 builder.Append("null");
                 return;
             case bool flag:
-                builder.Append(flag ? "true" : "false");
+                builder.Append(BooleanText[flag]);
                 return;
             case string text:
                 WriteString(builder, text);
@@ -98,16 +106,25 @@ internal static class CanonicalJson
 
     private static void WriteEnumerable(StringBuilder builder, IEnumerable values)
     {
-        if (TryGetPairAccessors(values) is { } accessors)
-        {
-            WriteEntries(
-                builder,
-                PairEntries(values, accessors.Key, accessors.Value));
-            return;
-        }
-
-        WriteArray(builder, values);
+        // Accessors вычисляются заранее: разбор типа чистый, без эффектов.
+        var accessors = TryGetPairAccessors(values);
+        EnumerableWriters[accessors is not null](builder, values, accessors);
     }
+
+    /// <summary>
+    /// Пары пишутся как словарь с сортировкой ключей, обычные
+    /// последовательности — как массив.
+    /// </summary>
+    private static readonly IReadOnlyDictionary<bool, Action<StringBuilder, IEnumerable, (PropertyInfo Key, PropertyInfo Value)?>> EnumerableWriters =
+        new Dictionary<bool, Action<StringBuilder, IEnumerable, (PropertyInfo Key, PropertyInfo Value)?>>
+        {
+            [true] = (builder, values, accessors) =>
+            {
+                var (keyProperty, valueProperty) = accessors.GetValueOrDefault();
+                WriteEntries(builder, PairEntries(values, keyProperty, valueProperty));
+            },
+            [false] = (builder, values, _) => WriteArray(builder, values),
+        };
 
     private static void WriteEntries(
         StringBuilder builder,
@@ -149,13 +166,8 @@ internal static class CanonicalJson
         PropertyInfo keyProperty,
         PropertyInfo valueProperty)
     {
-        foreach (var item in values)
+        foreach (var item in values.Cast<object?>().Where(item => item is not null))
         {
-            if (item is null)
-            {
-                continue;
-            }
-
             yield return (
                 Convert.ToString(keyProperty.GetValue(item), CultureInfo.InvariantCulture)
                     ?? string.Empty,
@@ -172,17 +184,21 @@ internal static class CanonicalJson
                 candidate.GetGenericTypeDefinition() == typeof(IEnumerable<>))
             ?.GetGenericArguments()[0];
 
-        if (elementType is null ||
-            !elementType.IsGenericType ||
-            elementType.GetGenericTypeDefinition() != typeof(KeyValuePair<,>))
-        {
-            return null;
-        }
-
-        return (
-            elementType.GetProperty("Key")!,
-            elementType.GetProperty("Value")!);
+        return PairAccessorFactories[
+            elementType is not null &&
+            elementType.IsGenericType &&
+            elementType.GetGenericTypeDefinition() == typeof(KeyValuePair<,>)](elementType!);
     }
+
+    /// <summary>Тип элемента — <c>KeyValuePair&lt;,&gt;</c>: доступны акцессоры пары.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<Type, (PropertyInfo Key, PropertyInfo Value)?>> PairAccessorFactories =
+        new Dictionary<bool, Func<Type, (PropertyInfo Key, PropertyInfo Value)?>>
+        {
+            [true] = elementType => (
+                elementType.GetProperty("Key")!,
+                elementType.GetProperty("Value")!),
+            [false] = _ => null,
+        };
 
     private static void WriteArray(StringBuilder builder, IEnumerable values) =>
         WriteCollection(builder, '[', ']', EnumerateValues(values), WriteValue);
@@ -200,15 +216,13 @@ internal static class CanonicalJson
         StringBuilder builder, char open, char close, IEnumerable<T> items, Action<StringBuilder, T> write)
     {
         builder.Append(open);
-        var isFirst = true;
+        // Разделитель дописывается перед каждым элементом, кроме первого:
+        // после первой записи separator становится запятой.
+        var separator = string.Empty;
         foreach (var item in items)
         {
-            if (!isFirst)
-            {
-                builder.Append(',');
-            }
-
-            isFirst = false;
+            builder.Append(separator);
+            separator = ",";
             write(builder, item);
         }
 
@@ -221,58 +235,43 @@ internal static class CanonicalJson
 
         foreach (var character in value)
         {
-            switch (character)
-            {
-                case '"':
-                    builder.Append("\\\"");
-                    break;
-                case '\\':
-                    builder.Append("\\\\");
-                    break;
-                case '\b':
-                    builder.Append("\\b");
-                    break;
-                case '\f':
-                    builder.Append("\\f");
-                    break;
-                case '\n':
-                    builder.Append("\\n");
-                    break;
-                case '\r':
-                    builder.Append("\\r");
-                    break;
-                case '\t':
-                    builder.Append("\\t");
-                    break;
-                default:
-                    if (character < ' ')
-                    {
-                        builder
-                            .Append("\\u")
-                            .Append(((int)character).ToString("x4", CultureInfo.InvariantCulture));
-                    }
-                    else
-                    {
-                        builder.Append(character);
-                    }
-
-                    break;
-            }
+            builder.Append(Escape(character));
         }
 
         builder.Append('"');
     }
+
+    /// <summary>Экранирование одного символа по канону JSON.</summary>
+    private static string Escape(char character) => character switch
+    {
+        '"' => "\\\"",
+        '\\' => "\\\\",
+        '\b' => "\\b",
+        '\f' => "\\f",
+        '\n' => "\\n",
+        '\r' => "\\r",
+        '\t' => "\\t",
+        // Прочие управляющие символы — шестнадцатеричной escape-последовательностью
+        var other when other < ' ' =>
+            "\\u" + ((int)other).ToString("x4", CultureInfo.InvariantCulture),
+        _ => character.ToString()
+    };
 
     private static string FormatEnum(Enum value) =>
         Enum.GetName(value.GetType(), value)
         ?? Convert.ToString(value, CultureInfo.InvariantCulture)
         ?? string.Empty;
 
-    private static string FormatFloating<T>(T value) where T : IFloatingPointIeee754<T>
-    {
-        var text = value.ToString("R", CultureInfo.InvariantCulture);
-        return T.IsFinite(value) ? EnsureDecimalPoint(text) : text;
-    }
+    private static string FormatFloating<T>(T value) where T : IFloatingPointIeee754<T> =>
+        FloatingPointFormats[T.IsFinite(value)](value.ToString("R", CultureInfo.InvariantCulture));
+
+    /// <summary>Конечное значение получает дробную часть, бесконечности — нет.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<string, string>> FloatingPointFormats =
+        new Dictionary<bool, Func<string, string>>
+        {
+            [true] = EnsureDecimalPoint,
+            [false] = text => text,
+        };
 
     private static string FormatDecimal(decimal value) =>
         EnsureDecimalPoint(value.ToString(CultureInfo.InvariantCulture)) + "m";
@@ -282,9 +281,16 @@ internal static class CanonicalJson
     /// давали одинаковый ключ (<c>1</c> и <c>1.0</c>).
     /// </summary>
     private static string EnsureDecimalPoint(string text) =>
-        text.Contains('.') || text.Contains('e') || text.Contains('E')
-            ? text
-            : text + ".0";
+        DecimalPointSuffix[
+            text.Contains('.') || text.Contains('e') || text.Contains('E')](text);
+
+    /// <summary>Запись уже содержит дробную часть или экспоненту — суффикс не нужен.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<string, string>> DecimalPointSuffix =
+        new Dictionary<bool, Func<string, string>>
+        {
+            [true] = text => text,
+            [false] = text => text + ".0",
+        };
 
     /// <summary>
     /// Значение неизвестного типа: полное имя типа и инвариантное представление.

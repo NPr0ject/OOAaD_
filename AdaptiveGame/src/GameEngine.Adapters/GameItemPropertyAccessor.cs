@@ -23,15 +23,10 @@ public sealed class GameItemPropertyAccessor : IGameItemPropertyAccessor
         _autoWriter = auto;
     }
 
-    public object? Read(IGameItem item, PropertyKey key)
-    {
-        if (_registry.TryResolveReader(key, out var strategy))
-        {
-            return strategy.Read(item, key);
-        }
-
-        return _autoReader.Read(item, key);
-    }
+    public object? Read(IGameItem item, PropertyKey key) =>
+        _registry.TryResolveReader(key, out var strategy)
+            ? strategy.Read(item, key)
+            : _autoReader.Read(item, key);
 
     public void Write(IGameItem item, PropertyKey key, object? value)
     {
@@ -40,37 +35,25 @@ public sealed class GameItemPropertyAccessor : IGameItemPropertyAccessor
             return;
         }
 
-        if (_registry.TryResolveReader(key, out var reader))
-        {
-            throw new NotSupportedException(
-                $"Property '{key}' is read-only: strategy '{reader.GetType().FullName}' " +
-                "implements only IReadPropertyStrategy. Register an IWritePropertyStrategy " +
-                "for this key to allow writes.");
-        }
+        Require.That(!_registry.TryResolveReader(key, out var reader), () => new NotSupportedException(
+            $"Property '{key}' is read-only: strategy '{reader!.GetType().FullName}' " +
+            "implements only IReadPropertyStrategy. Register an IWritePropertyStrategy " +
+            "for this key to allow writes."));
 
         _autoWriter.Write(item, key, value);
     }
 
     public bool TryRead(IGameItem item, PropertyKey key, out object? value)
     {
-        if (_registry.TryResolveReader(key, out var strategy))
-        {
-            value = strategy.Read(item, key);
-            return true;
-        }
-
-        value = null;
-        return false;
+        var resolved = _registry.TryResolveReader(key, out var strategy);
+        value = strategy?.Read(item, key);
+        return resolved;
     }
 
     public bool TryWrite(IGameItem item, PropertyKey key, object? value)
     {
-        if (_registry.TryResolveWriter(key, out var strategy))
-        {
-            strategy.Write(item, key, value);
-            return true;
-        }
-
-        return false;
+        var resolved = _registry.TryResolveWriter(key, out var strategy);
+        strategy?.Write(item, key, value);
+        return resolved;
     }
 }

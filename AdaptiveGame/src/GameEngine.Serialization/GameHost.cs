@@ -106,12 +106,9 @@ public sealed class GameHost
 
     public void StartFromLastSnapshot(Func<GameBuildResult> factory)
     {
-        if (LastSnapshot is null)
-        {
-            throw new InvalidOperationException("No snapshot has been captured yet.");
-        }
-
-        StartFromSnapshot(LastSnapshot, factory);
+        Require.That(LastSnapshot is not null,
+            () => new InvalidOperationException("No snapshot has been captured yet."));
+        StartFromSnapshot(LastSnapshot!, factory);
     }
 
     /// <summary>
@@ -122,16 +119,14 @@ public sealed class GameHost
     private void EnsureStoppedOrNotStarted()
     {
         var state = State;
-        if (state.Status is not (
+        Require.That(state.Status is (
                 GameStatus.Created or
                 GameStatus.Lobby or
                 GameStatus.Finished or
                 GameStatus.Failed or
-                GameStatus.Stopped))
-        {
-            throw new InvalidOperationException(
+                GameStatus.Stopped),
+            () => new InvalidOperationException(
                 $"Cannot start a new game while current status is {state.Status}; " +
-                "pause/stop it explicitly first.");
-        }
+                "pause/stop it explicitly first."));
     }
 }

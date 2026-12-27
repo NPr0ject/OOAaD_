@@ -209,8 +209,10 @@ public sealed class DslParser
 
         if (Match(DslTokenKind.String))
         {
+            // Имя политики читаем до MatchWord("on"): тот сдвигает Previous.
+            var policy = (string)Previous.Value!;
             ExpectPolicyBinding();
-            return new DslCapability(key, (string)Previous.Value!, line)
+            return new DslCapability(key, policy, line)
             {
                 PolicyTarget = ParseQualifiedName("Expected policy target type.")
             };

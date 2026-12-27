@@ -83,19 +83,25 @@ public sealed class WorldTransactionCommand : ICommand
         _command = command ?? throw new ArgumentNullException(nameof(command));
         _queue = queue;
         var engine = new RuleEngine(rules);
-        if ((applyRule is not null || engine.Rules.Count > 0) && ruleContext is null)
-        {
-            throw new ArgumentNullException(
+        Require.That(
+            applyRule is null && engine.Rules.Count == 0 || ruleContext is not null,
+            () => new ArgumentNullException(
                 nameof(ruleContext),
-                "Rules require a rule context: pass the GameRuleContext the rules apply to.");
-        }
+                "Rules require a rule context: pass the GameRuleContext the rules apply to."));
 
-        if (ruleContext is not null)
-        {
-            Action<GameRuleContext> apply = applyRule ?? engine.Apply;
-            _afterCommand = () => apply(ruleContext);
-        }
+        // Делегат применения правил создаётся всегда: конструктор метода-группы
+        // не имеет эффектов, а вызывается он только в составе _afterCommand.
+        Action<GameRuleContext> apply = applyRule ?? engine.Apply;
+        _afterCommand = RuleApplications[ruleContext is not null](apply, ruleContext);
     }
+
+    /// <summary>Правило применяется после команды только при заданном контексте.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<Action<GameRuleContext>, GameRuleContext?, Action?>> RuleApplications =
+        new Dictionary<bool, Func<Action<GameRuleContext>, GameRuleContext?, Action?>>
+        {
+            [true] = (apply, ruleContext) => () => apply(ruleContext!),
+            [false] = (_, _) => null,
+        };
 
     public void Execute()
     {
@@ -113,15 +119,13 @@ public sealed class WorldTransactionCommand : ICommand
         {
             RestoreWorld(_world, world);
 
-            if (_queue is not null && queue is not null)
-            {
-                // Снимок очереди возвращает pending-команды, окно дедупликации и
-                // следующий sequence к состоянию на момент старта транзакции:
-                // команды, поставленные в очередь внутри транзакции, откатываются.
-                // Уже извлечённая из очереди команда тика не возвращается —
-                // её эффект откатывает снимок мира.
-                _queue.RestoreSnapshot(queue, lastEnqueuedSequence, knownKeys);
-            }
+            // Снимок очереди возвращает pending-команды, окно дедупликации и
+            // следующий sequence к состоянию на момент старта транзакции:
+            // команды, поставленные в очередь внутри транзакции, откатываются.
+            // Уже извлечённая из очереди команда тика не возвращается —
+            // её эффект откатывает снимок мира. RestoreSnapshot вызывается
+            // только при живой очереди: снимок берётся из неё же.
+            _queue?.RestoreSnapshot(queue!, lastEnqueuedSequence, knownKeys);
 
             throw;
         }
@@ -216,31 +220,25 @@ public sealed class WorldTransactionCommand : ICommand
         var saved = snapshot.Objects.ToDictionary(item => item.Id, StringComparer.Ordinal);
         var savedDestroyed = new HashSet<string>(snapshot.Destroyed, StringComparer.Ordinal);
 
-        foreach (var item in objects.Objects.ToArray())
-        {
-            if (!saved.ContainsKey(item.Id))
-            {
-                objects.Remove(item.Id);
-            }
-        }
+        // Объекты, отсутствовавшие в снимке, появились внутри транзакции — удаляются.
+        objects.Objects.ToArray()
+            .Where(item => !saved.ContainsKey(item.Id))
+            .ToList()
+            .ForEach(item => objects.Remove(item.Id));
 
         foreach (var item in snapshot.Objects)
         {
-            var current = objects.Find(item.Id);
-
-            if (current is IMutableGameItem mutable)
+            // Свойства известного изменяемого объекта переписываются на месте;
+            // чужой или отсутствующий объект удаляется и создаётся заново.
+            switch (objects.Find(item.Id))
             {
-                foreach (var property in CopyProperties(item))
-                {
-                    mutable.SetProperty(property.Key, property.Value);
-                }
+                case IMutableGameItem mutable:
+                    RewriteProperties(mutable, item);
+                    continue;
 
-                continue;
-            }
-
-            if (current is not null)
-            {
-                objects.Remove(item.Id);
+                case not null:
+                    objects.Remove(item.Id);
+                    break;
             }
 
             objects.Add(new GameItem(
@@ -250,21 +248,15 @@ public sealed class WorldTransactionCommand : ICommand
                 StringComparer.OrdinalIgnoreCase));
         }
 
-        foreach (var id in destroyed.Destroyed.ToArray())
-        {
-            if (!savedDestroyed.Contains(id))
-            {
-                destroyed.UnmarkDestroyed(id);
-            }
-        }
+        destroyed.Destroyed.ToArray()
+            .Where(id => !savedDestroyed.Contains(id))
+            .ToList()
+            .ForEach(id => destroyed.UnmarkDestroyed(id));
 
-        foreach (var id in snapshot.Destroyed)
-        {
-            if (!destroyed.IsDestroyed(id))
-            {
-                destroyed.MarkDestroyed(id);
-            }
-        }
+        snapshot.Destroyed
+            .Where(id => !destroyed.IsDestroyed(id))
+            .ToList()
+            .ForEach(id => destroyed.MarkDestroyed(id));
 
         foreach (var pair in snapshot.PlayerTeams)
         {
@@ -278,11 +270,27 @@ public sealed class WorldTransactionCommand : ICommand
         matchmaking.MatchmakingStatus = snapshot.MatchmakingStatus;
         matchmaking.Mode = snapshot.Mode;
 
-        if (snapshot.RandomState is { } randomState && random.Random is { } gameRandom)
+        RandomRestores[
+            snapshot.RandomState is not null && random.Random is not null](random, snapshot);
+    }
+
+    /// <summary>Свойства снимка переписываются в живой объект по одному.</summary>
+    private static void RewriteProperties(IMutableGameItem mutable, GameItemState item)
+    {
+        foreach (var property in CopyProperties(item))
         {
-            gameRandom.RestoreState(randomState);
+            mutable.SetProperty(property.Key, property.Value);
         }
     }
+
+    /// <summary>RNG восстанавливается, только когда есть и состояние, и генератор.</summary>
+    private static readonly IReadOnlyDictionary<bool, Action<IRandomState, WorldSnapshot>> RandomRestores =
+        new Dictionary<bool, Action<IRandomState, WorldSnapshot>>
+        {
+            [true] = (random, snapshot) =>
+                random.Random!.RestoreState(snapshot.RandomState.GetValueOrDefault()),
+            [false] = (_, _) => { },
+        };
 
     private sealed record GameItemState(
         string Id,

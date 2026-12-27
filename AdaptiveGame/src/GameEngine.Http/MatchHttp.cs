@@ -30,33 +30,30 @@ public static class MatchHttp
 
     internal static WebApplicationBuilder CreateBuilder(string[] args, MatchmakingOptions? matchmaking = null)
     {
-        if (args.Contains("--accounts"))
-        {
-            throw new ArgumentException("Use AccountHttp.BuildAsync for authenticated matches.");
-        }
+        Require.That(!args.Contains("--accounts"),
+            () => new ArgumentException("Use AccountHttp.BuildAsync for authenticated matches."));
         var files = new List<string>();
         var hostArgs = new List<string>();
         var tokens = new Queue<string>(args);
         while (tokens.TryDequeue(out var token))
         {
-            if (token == "--file")
+            switch (token)
             {
-                if (!tokens.TryDequeue(out var path))
-                {
-                    throw new ArgumentException("Expected a path after --file.");
-                }
-                files.Add(path);
-            }
-            else if (token != "--server")
-            {
-                hostArgs.Add(token);
+                case "--file":
+                    Require.That(tokens.TryDequeue(out var path),
+                        () => new ArgumentException("Expected a path after --file."));
+                    files.Add(path!);
+                    break;
+                case "--server":
+                    break;
+                default:
+                    hostArgs.Add(token);
+                    break;
             }
         }
 
-        if (files.Count == 0)
-        {
-            throw new ArgumentException("Expected --file <game-file> in server mode.");
-        }
+        Require.That(files.Count > 0,
+            () => new ArgumentException("Expected --file <game-file> in server mode."));
         var profiles = files.ToDictionary(path => Path.GetFileNameWithoutExtension(path), Prepare,
             StringComparer.Ordinal);
         var builder = WebApplication.CreateBuilder(hostArgs.ToArray());
@@ -97,49 +94,13 @@ public static class MatchHttp
         _ = app.Services.GetRequiredService<IMatchEndpoint>();
         var matches = app.MapGroup("/api/matches/{matchId}");
         var accountKey = new object();
-        if (requireAccount)
-        {
-            matches.RequireAuthorization();
-            matches.AddEndpointFilter(async (context, next) =>
-            {
-                var http = context.HttpContext;
-                var users = http.RequestServices.GetRequiredService<UserManager<IdentityUser>>();
-                var account = await users.GetUserAsync(http.User);
-                var lifecycle = http.RequestServices.GetRequiredService<MatchLifecycle>();
-                if (account is null || http.Request.RouteValues["matchId"] is not string id ||
-                    !lifecycle.CanAccess(id, account.Id))
-                {
-                    return Results.NotFound();
-                }
-                http.Items[accountKey] = account.Id;
-                http.Response.Headers.CacheControl = "no-store";
-                return await next(context);
-            });
-        }
+        MatchAccountGuards.GetValueOrDefault(requireAccount)?.Invoke(app, matches, accountKey);
         matches.MapPost("/commands", (string matchId, MatchRequest request,
             HttpContext http, IMatchEndpoint endpoint) =>
-        {
-            if (!request.TryRead(out var command))
-            {
-                return Results.BadRequest(new { status = "RejectedInvalid", error = "Invalid arguments." });
-            }
-            var receipt = endpoint.Submit(matchId, command, http.Items[accountKey] as string);
-            if (receipt is null)
-            {
-                return Results.NotFound();
-            }
-            var body = new { status = receipt.Status.ToString(), receipt.Sequence };
-            return receipt.Status switch
-            {
-                EnqueueStatus.Accepted => Results.Accepted(
-                    $"/api/matches/{Uri.EscapeDataString(matchId)}/commands/{receipt.Sequence}", body),
-                EnqueueStatus.RejectedInvalid => Results.BadRequest(new { body.status, body.Sequence, receipt.Error }),
-                EnqueueStatus.RejectedQueueFull => Results.Json(body, statusCode: 429),
-                _ => Results.Conflict(body)
-            };
-        });
+            CommandHandlers[request.TryRead(out var command)](matchId, command,
+                http.Items[accountKey] as string, endpoint));
         matches.MapGet("/commands/{sequence:long}", (string matchId, long sequence, IMatchEndpoint endpoint) =>
-            endpoint.Find(matchId, sequence) is { } outcome ? Results.Ok(outcome) : Results.NotFound());
+            HttpResponses.Found(endpoint.Find(matchId, sequence)));
         matches.MapPost("/restart", (string matchId, IMatchEndpoint endpoint) =>
             endpoint.Restart(matchId) switch
             {
@@ -167,23 +128,15 @@ public static class MatchHttp
             RequireLoopback(endpoint["Url"]);
         }
 
-        if (endpoints.Length == 0)
+        // Порт-онли биндинг без url недопустим: нужен явный loopback-адрес.
+        Require.That(endpoints.Length > 0 || urls.Length > 0 ||
+            (string.IsNullOrWhiteSpace(builder.Configuration["http_ports"]) &&
+             string.IsNullOrWhiteSpace(builder.Configuration["https_ports"])),
+            () => new ArgumentException("Server mode requires a loopback URL instead of a port-only binding."));
+        foreach (var (url, index) in LocalUrlSets[(endpoints.Length == 0, urls.Length == 0)](urls)
+                     .Select((url, index) => (url, index)))
         {
-            if (urls.Length == 0 && (!string.IsNullOrWhiteSpace(builder.Configuration["http_ports"]) ||
-                !string.IsNullOrWhiteSpace(builder.Configuration["https_ports"])))
-            {
-                throw new ArgumentException("Server mode requires a loopback URL instead of a port-only binding.");
-            }
-
-            if (urls.Length == 0)
-            {
-                urls = ["http://localhost:5000"];
-            }
-
-            foreach (var (url, index) in urls.Select((url, index) => (url, index)))
-            {
-                kestrel[$"Endpoints:Local{index}:Url"] = url;
-            }
+            kestrel[$"Endpoints:Local{index}:Url"] = url;
         }
 
         // Keep the validated Kestrel endpoints authoritative even if host settings reload.
@@ -194,26 +147,106 @@ public static class MatchHttp
         builder.WebHost.ConfigureKestrel(options => options.Configure(kestrel, reloadOnChange: false));
     }
 
-    private static void RequireLoopback(string? url)
-    {
-        if (!string.IsNullOrWhiteSpace(url))
-        {
-            var address = BindingAddress.Parse(url);
-            if ((address.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) ||
-                 address.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase)) &&
-                string.IsNullOrEmpty(address.PathBase) &&
-                (string.Equals(address.Host, "localhost", StringComparison.OrdinalIgnoreCase) ||
-                 IPAddress.TryParse(address.Host, out var ip) && IPAddress.IsLoopback(ip)))
-            {
-                return;
-            }
-        }
+    private static void RequireLoopback(string? url) =>
+        Require.That(IsLoopbackUrl(url),
+            () => new ArgumentException("Server mode requires loopback URLs (localhost, 127.0.0.1, or [::1])."));
 
-        throw new ArgumentException("Server mode requires loopback URLs (localhost, 127.0.0.1, or [::1]).");
+    private static bool IsLoopbackUrl(string? url) =>
+        !string.IsNullOrWhiteSpace(url) && IsLoopbackAddress(url);
+
+    private static bool IsLoopbackAddress(string url)
+    {
+        var address = BindingAddress.Parse(url);
+        return (address.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) ||
+                address.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase)) &&
+               string.IsNullOrEmpty(address.PathBase) &&
+               (string.Equals(address.Host, "localhost", StringComparison.OrdinalIgnoreCase) ||
+                IPAddress.TryParse(address.Host, out var ip) && IPAddress.IsLoopback(ip));
+    }
+
+    private static void RequireAccountAccess(WebApplication app, RouteGroupBuilder matches, object accountKey)
+    {
+        matches.RequireAuthorization();
+        matches.AddEndpointFilter(async (context, next) =>
+        {
+            var http = context.HttpContext;
+            var users = http.RequestServices.GetRequiredService<UserManager<IdentityUser>>();
+            var account = await users.GetUserAsync(http.User);
+            var lifecycle = http.RequestServices.GetRequiredService<MatchLifecycle>();
+            var matchId = http.Request.RouteValues["matchId"] as string;
+            var allowed = account is not null && matchId is not null && lifecycle.CanAccess(matchId, account.Id);
+            return await MatchFilterOutcomes[allowed](context, next, accountKey, matchId!, account!);
+        });
+    }
+
+    private static async Task<object?> AccessMatch(EndpointFilterInvocationContext context,
+        EndpointFilterDelegate next, object accountKey, string matchId, IdentityUser account)
+    {
+        context.HttpContext.Items[accountKey] = account.Id;
+        context.HttpContext.Response.Headers.CacheControl = "no-store";
+        return await next(context);
+    }
+
+    private static IResult Submit(string matchId, MatchCommand command, string? accountId, IMatchEndpoint endpoint)
+    {
+        var receipt = endpoint.Submit(matchId, command, accountId);
+        return receipt switch
+        {
+            null => Results.NotFound(),
+            { Status: EnqueueStatus.Accepted } => Results.Accepted(
+                $"/api/matches/{Uri.EscapeDataString(matchId)}/commands/{receipt.Sequence}",
+                new { status = receipt.Status.ToString(), receipt.Sequence }),
+            { Status: EnqueueStatus.RejectedInvalid } => Results.BadRequest(new
+            {
+                status = receipt.Status.ToString(),
+                Sequence = receipt.Sequence,
+                Error = receipt.Error
+            }),
+            { Status: EnqueueStatus.RejectedQueueFull } => Results.Json(
+                new { status = receipt.Status.ToString(), receipt.Sequence }, statusCode: 429),
+            _ => Results.Conflict(new { status = receipt.Status.ToString(), receipt.Sequence }),
+        };
     }
 
     private static MatchProfile Prepare(string path) =>
         new(new DslCompiler(ArenaPolicies.Bindings).CompileFile(path));
+
+    /// <summary>Аутентифицированный режим матчей: доступ только владельцу.</summary>
+    private static readonly IReadOnlyDictionary<bool, Action<WebApplication, RouteGroupBuilder, object>>
+        MatchAccountGuards = new Dictionary<bool, Action<WebApplication, RouteGroupBuilder, object>>
+        {
+            [true] = RequireAccountAccess,
+        };
+
+    /// <summary>Разбор команды: неверный JSON-тело — тот же ответ 400 с RejectedInvalid.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<string, MatchCommand, string?, IMatchEndpoint, IResult>>
+        CommandHandlers = new Dictionary<bool, Func<string, MatchCommand, string?, IMatchEndpoint, IResult>>
+        {
+            [false] = (_, _, _, _) =>
+                Results.BadRequest(new { status = "RejectedInvalid", error = "Invalid arguments." }),
+            [true] = Submit,
+        };
+
+    /// <summary>Итог фильтра доступа: отказ — 404, допуск — продолжение конвейера.</summary>
+    private static readonly IReadOnlyDictionary<bool, Func<EndpointFilterInvocationContext,
+        EndpointFilterDelegate, object, string, IdentityUser, Task<object?>>> MatchFilterOutcomes =
+        new Dictionary<bool, Func<EndpointFilterInvocationContext, EndpointFilterDelegate, object, string,
+            IdentityUser, Task<object?>>>
+        {
+            [false] = (_, _, _, _, _) => Task.FromResult<object?>(Results.NotFound()),
+            [true] = AccessMatch,
+        };
+
+    /// <summary>Локальные биндинги Kestrel: явные endpoint'ы уже провалидированы — Local* не добавляем;
+    /// без endpoint'ов используем заданные url, а при их отсутствии — локальный порт по умолчанию.</summary>
+    private static readonly IReadOnlyDictionary<(bool, bool), Func<string[], string[]>> LocalUrlSets =
+        new Dictionary<(bool, bool), Func<string[], string[]>>
+        {
+            [(false, false)] = urls => [],
+            [(false, true)] = urls => [],
+            [(true, false)] = urls => urls,
+            [(true, true)] = _ => ["http://localhost:5000"],
+        };
 
     private sealed record MatchProfile(CompiledGame Compiled)
     {
@@ -222,4 +255,17 @@ public static class MatchHttp
             new GameBuilder(id, AdapterFactoryBuilder.Create(typeof(MovementPolicies).Assembly), events)
                 .WithCompiledGame(Compiled);
     }
+}
+
+/// <summary>Единый ответ «найдено или 404» для value-результатов конечных точек.</summary>
+internal static class HttpResponses
+{
+    private static readonly IReadOnlyDictionary<bool, Func<object?, IResult>> Outcomes =
+        new Dictionary<bool, Func<object?, IResult>>
+        {
+            [true] = value => Results.Ok(value),
+            [false] = _ => Results.NotFound(),
+        };
+
+    internal static IResult Found(object? value) => Outcomes[value is not null](value);
 }
