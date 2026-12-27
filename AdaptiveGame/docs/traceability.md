@@ -152,6 +152,17 @@
 
 ## 7. Числа
 
+**Обновление 2026-12-28.** Всего тестовых методов: **382** — **326** в
+`tests/GameEngine.Tests`, **29** в `tests/GameEngine.ArchTests`,
+**27** в `tests/GameEngine.Analyzers.Tests`. Прогон: 326 + 29 + 27 = 382
+пройдено, 0 пропущено; `dotnet build AdaptiveGame\GameEngine.sln -c Release` —
+0 warnings, 0 errors; счётчик ветвлений `AdaptiveGame/src` — **82** (бюджет 99);
+`pwsh -File AdaptiveGame\tools\verify.ps1` — «Все проверки пройдены: 15»
+(сборка, три тестовых проекта, demo без аргументов, demo по каждому из
+`games/*.game` — 9 файлов, HTTP smoke). Тесты добавлены этапами 3–5 плана,
+конспект-паритета (PR #46), server-ops (PR #47), арены (PR #48) и кинематики
+(PR #49); по файлам добавленные тесты не пересчитывались.
+
 **Обновление 2026-12-27.** Всего тестовых методов: **341** — **285** в
 `tests/GameEngine.Tests` (включая 1 async-тест `HotMigrationProcessTests`),
 **29** в `tests/GameEngine.ArchTests`, **27** в `tests/GameEngine.Analyzers.Tests`.
