@@ -40,6 +40,9 @@ public static class ArenaPage
         .unit b { color: #7fa7ff; font-size: 12px; }
         .unit .dead { color: #ef5f6b; font-size: 10px; }
         .unit pre { margin: 4px 0 0; font-family: Consolas, monospace; color: #9fb0cf; font-size: 10.5px; white-space: pre-wrap; }
+        .unit .cmds { margin-top: 6px; display: flex; gap: 6px; flex-wrap: wrap; }
+        button.cmd { padding: 2px 9px; font-size: 10px; border-radius: 6px; }
+        label.toggle { font-size: 12px; color: #93a4c6; display: flex; align-items: center; gap: 6px; cursor: pointer; }
         .log { max-height: 260px; overflow: auto; font-size: 11px; color: #9fb0cf; line-height: 1.6; }
         .log .t { color: #5b6c8f; }
         .ok { color: #3dd68c; } .err { color: #ef5f6b; }
@@ -92,7 +95,10 @@ public static class ArenaPage
             l.message.replace(/</g, '&lt;') + (l.ok === false ? '</span>' : '') + '</div>').join('');
         };
         const explode = (x, y, color, count, power) => {
-          for (let i = 0; i < count; i += 1) {
+          // Частицы не бесконечны: при длинных боях старые вытесняются новыми.
+          const room = Math.max(0, 320 - state.particles.length);
+          const spawn = Math.min(count, room);
+          for (let i = 0; i < spawn; i += 1) {
             const a = Math.random() * Math.PI * 2, v = (0.3 + Math.random()) * power;
             state.particles.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 1, decay: 0.02 + Math.random() * 0.04, size: 1.5 + Math.random() * 2.5, color });
           }
@@ -100,7 +106,9 @@ public static class ArenaPage
         };
         const applyEvents = (feed) => {
           for (const e of feed.events || []) {
-            logLine(e.type, e.message, true);
+            // Тиковый шум (каждый тик и каждый шаг дрейфа) не тащим в журнал:
+            // счётчик тиков и так видно в плашках состояния.
+            if (e.type !== 'TickCompleted' && e.type !== 'ObjectMoved') { logLine(e.type, e.message, true); }
             const at = (id) => state.lastPos[id] || null;
             const posOf = (id) => {
               const p = at(id);
@@ -130,13 +138,18 @@ public static class ArenaPage
           state.prev = prev;
           state.objects = s.objects || [];
           state.gameId = s.gameId;
-          state.status = s.status;
+          state.status = s.statusName || String(s.status || '');
           state.tick = s.tick;
           state.queue = s.queueCount;
           state.autoTick = s.autoTick;
           state.winner = s.winnerTeam;
           state.lastSeenAt = performance.now();
           for (const o of state.objects) {
+            if (o.destroyed) {
+              // Мёртвый объект не рисует шлейф: история полёта исчезает вместе с ним.
+              delete state.trails[o.id];
+              continue;
+            }
             const v = vec(prop(o, 'Position'));
             if (v && !o.destroyed) {
               state.lastPos[o.id] = v;
@@ -171,8 +184,12 @@ public static class ArenaPage
               .filter(([k]) => k.toLowerCase() !== 'team')
               .map(([k, v]) => k + ' = ' + fmt(v)).join('\n');
             const team = prop(o, 'team');
+            const cmds = (o.commands || []).map(k =>
+              '<button class="cmd" data-id="' + o.id + '" data-key="' + k + '">▸ ' + k + '</button>').join('');
+            const cmdRow = cmds ? '<div class="cmds">' + cmds + '</div>' : '';
             return '<div class="unit" style="border-left-color:' + teamColor(team) + '">' +
-              '<b>' + o.id + '</b> · ' + o.type + ' · ' + (team || '—') + '<pre>' + (props || '—') + '</pre></div>';
+              '<b>' + o.id + '</b> · ' + o.type + ' · ' + (team || '—') +
+              '<pre>' + (props || '—') + '</pre>' + cmdRow + '</div>';
           }).join('');
           $('units').innerHTML = cards || '<div class="t">— нет живых объектов —</div>';
         };
@@ -216,7 +233,9 @@ public static class ArenaPage
           }
           const b = view();
           const pad = 40;
-          const scale = Math.min((w - pad * 2) / (b.maxX - b.minX), (h - pad * 2) / (b.maxY - b.minY));
+          // Масшимент не ужимается бесконечно: слишком разошедшиеся объекты
+          // уходят за кадр, но картинка остаётся читаемой.
+          const scale = Math.max(9, Math.min((w - pad * 2) / (b.maxX - b.minX), (h - pad * 2) / (b.maxY - b.minY)));
           const cx = w / 2, cy = h / 2;
           const midX = (b.minX + b.maxX) / 2, midY = (b.minY + b.maxY) / 2;
           const toScreen = (gx, gy) => [cx + (gx - midX) * scale, cy - (gy - midY) * scale];
@@ -318,19 +337,40 @@ public static class ArenaPage
             return data;
           } catch (e) { logLine('POST ' + url, String(e.message || e), false); return null; }
         };
+        let sendSeq = 0;
+        const send = async (key, id, args, tag) => {
+          const r = await post('/api/commands', { key, arguments: { ...(args || {}), objectId: id },
+            idempotencyKey: (tag || 'ui') + '-' + (++sendSeq) + '-' + Math.random().toString(16).slice(2, 8) });
+          if (r && r.accepted) { logLine('command', key + ' → ' + id + ' принята (seq=' + r.sequence + ')', true); }
+          return r;
+        };
         const sendCommand = async () => {
           let args = {};
           try { args = JSON.parse($('cmdArgs').value || '{}'); } catch (e) { logLine('args', 'JSON аргументов: ' + e.message, false); return; }
-          args.objectId = $('cmdId').value.trim();
-          const r = await post('/api/commands', { key: $('cmdKey').value.trim(), arguments: args,
-            idempotencyKey: 'ui-' + Math.random().toString(16).slice(2, 10) });
-          if (r && r.accepted) { logLine('command', r.commandKey + ' принята (seq=' + r.sequence + ')', true); }
+          await send($('cmdKey').value.trim(), $('cmdId').value.trim(), args);
           poll();
         };
+        // Авто-огонь: пока включён и игра идёт, живые объекты с командами
+        // стреляют по кругу — каждый интервал следующий объект выполняет
+        // свою первую capability.
+        let autoIndex = 0;
+        setInterval(() => {
+          if (!$('autofire').checked || state.status !== 'Running') { return; }
+          const actors = (state.objects || []).filter(o => !o.destroyed && (o.commands || []).length);
+          if (!actors.length) { return; }
+          const actor = actors[autoIndex % actors.length];
+          autoIndex += 1;
+          send(actor.commands[0], actor.id, {}, 'auto');
+        }, 700);
         window.addEventListener('resize', resize);
         window.addEventListener('DOMContentLoaded', () => {
           resize();
           $('send').onclick = sendCommand;
+          // Кнопки команд на карточках объектов: клик отправляет команду объекту.
+          $('units').addEventListener('click', (e) => {
+            const b = e.target.closest('button.cmd');
+            if (b) { send(b.dataset.key, b.dataset.id, {}, 'card'); }
+          });
           $('play').onclick = async () => {
             if (state.status === 'Paused') { await post('/api/resume'); }
             await post('/api/auto-tick', { intervalMs: 200 });
@@ -377,6 +417,7 @@ public static class ArenaPage
                       <div class="row">
                         <button id="restart">⟳ Рестарт</button>
                         <button class="danger" id="stop">⏹ Стоп</button>
+                        <label class="toggle"><input type="checkbox" id="autofire"> авто-огонь</label>
                       </div>
                       <div class="row" style="margin-top:2px">
                         <input id="cmdKey" value="Fire" title="capability" style="width:96px">

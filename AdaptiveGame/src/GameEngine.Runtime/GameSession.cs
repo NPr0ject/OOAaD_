@@ -350,8 +350,10 @@ public sealed class GameSession
                 $"Auto tick is already enabled for game '{Definition.Id}'."));
 
         // Маркер-команда живёт в scope сессии, как и прикладные capability:
-        // Tick резолвит команду из scope по ключу envelope-а.
-        Scope.Register(AutoTickCommandKey, _ => new AutoTickCommand());
+        // Tick резолвит команду из scope по ключу envelope-а. Повторное
+        // включение (идемпотентный HTTP-эндпоинт) регистрирует ключ один раз.
+        _ = Scope.RegistrationKeys.Contains(AutoTickCommandKey, StringComparer.Ordinal)
+            || Flow.Once(() => Scope.Register(AutoTickCommandKey, _ => new AutoTickCommand()));
         IsAutoTickEnabled = true;
         _autoTickTimer = new Timer(
             _ => AutoTickEnqueues[IsAutoTickEnabled](this),
