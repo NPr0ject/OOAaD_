@@ -474,6 +474,19 @@ public sealed class MatchLifecycle : IMatchEndpoint, IDisposable
         }
     }
 
+    /// <summary>Сбрасывает матч в исходное состояние (новая сессия с тем же описанием).</summary>
+    public RestartStatus Reset(string matchId)
+    {
+        lock (_lifecycle)
+        {
+            RestartStatus? status = null;
+            _ = _closing != 0 || Flow.Once(() =>
+                status = _matches.GetValueOrDefault(matchId)?.Reset(_server)
+                    ?? RestartStatus.NotFound);
+            return status ?? RestartStatus.Conflict;
+        }
+    }
+
     public void Dispose()
     {
         lock (_lifecycle)

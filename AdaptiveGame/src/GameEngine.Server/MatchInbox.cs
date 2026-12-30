@@ -101,6 +101,29 @@ internal sealed class MatchInbox
         }
     }
 
+    /// <summary>Сбрасывает матч в исходное состояние (новая сессия с тем же описанием).</summary>
+    public RestartStatus Reset(GameServer server)
+    {
+        lock (Gate)
+        {
+            var previous = Game;
+            previous.Session.DisableAutoTick();
+            previous.Session.Stop();
+            Game = Build();
+            Game.Session.Start();
+            _events.Clear();
+            _history.Clear();
+            _eventLog.Clear();
+            _nextEventIndex = 0;
+            _migrating = 0;
+            _migratingTarget = -1;
+            _autoTickInterval = null;
+            server.Detach(previous.Definition.Id);
+            server.Attach(Game);
+            return RestartStatus.Restarted;
+        }
+    }
+
     public bool CanAccess(string? accountId) =>
         Players is not { } pair || pair.First == accountId || pair.Second == accountId;
 

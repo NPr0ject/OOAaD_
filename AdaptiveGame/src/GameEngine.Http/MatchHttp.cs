@@ -128,6 +128,8 @@ public static class MatchHttp
             HttpResponses.Found(endpoint.Find(matchId, sequence)));
         matches.MapPost("/restart", (string matchId, IMatchEndpoint endpoint) =>
             RestartResults[endpoint.Restart(matchId)]);
+        matches.MapPost("/reset", (string matchId, MatchLifecycle lifecycle) =>
+            RestartResults[lifecycle.Reset(matchId)]);
         matches.MapGet("", (string matchId, MatchLifecycle lifecycle) =>
             HttpResponses.Found(lifecycle.Describe(matchId)));
         matches.MapGet("/events", (string matchId, int? after, MatchLifecycle lifecycle) =>

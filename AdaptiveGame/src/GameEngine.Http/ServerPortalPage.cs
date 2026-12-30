@@ -239,7 +239,7 @@ internal static class ServerPortalPage
           $('btnPlay').onclick = async () => { try { await post(api + '/matches/' + encodeURIComponent(st.matchId) + '/simulation/start?intervalMs=250'); log('тики запущены', true); poll(); } catch (e) { log(e.message, false); } };
           $('btnStop').onclick = async () => { try { await post(api + '/matches/' + encodeURIComponent(st.matchId) + '/simulation/stop'); log('тики остановлены', true); poll(); } catch (e) { log(e.message, false); } };
           $('btnStep').onclick = async () => { try { await post(api + '/matches/' + encodeURIComponent(st.matchId) + '/tick'); poll(); } catch (e) { log(e.message, false); } };
-          $('btnRestart').onclick = async () => { try { await post(api + '/matches/' + encodeURIComponent(st.matchId) + '/restart'); log('матч перезапущен', true); poll(); } catch (e) { log(e.message, false); } };
+          $('btnRestart').onclick = async () => { try { await post(api + '/matches/' + encodeURIComponent(st.matchId) + '/reset'); log('матч начат заново', true); poll(); } catch (e) { log(e.message, false); } };
           setInterval(poll, 130);
         });
         """;
@@ -274,7 +274,7 @@ internal static class ServerPortalPage
                     <button id="btnPlay" class="primary">Запустить тики</button>
                     <button id="btnStop">Остановить тики</button>
                     <button id="btnStep">+1 тик</button>
-                    <button id="btnRestart">Перезапуск</button>
+                    <button id="btnRestart">Заново</button>
                   </div>
                 </section>
                 <section class="card">
