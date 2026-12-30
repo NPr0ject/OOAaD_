@@ -3,6 +3,7 @@ using GameEngine.Abstractions;
 using GameEngine.Adapters;
 using GameEngine.Dsl;
 using GameEngine.Hosting;
+using GameEngine.Policies.Collisions;
 using GameEngine.Policies.SpaceArena;
 using GameEngine.Runtime;
 using GameEngine.Server;
@@ -300,8 +301,13 @@ public static class MatchHttp
     private static IResult UnavailableReceipt(string _, MatchReceipt receipt) =>
         Results.Json(new { status = receipt.Status.ToString(), receipt.Sequence }, statusCode: 503);
 
-    private static MatchProfile Prepare(string path) =>
-        new(new DslCompiler(ArenaPolicies.Bindings).CompileFile(path));
+    private static MatchProfile Prepare(string path)
+    {
+        var compiled = new DslCompiler(ArenaPolicies.Bindings).CompileFile(path);
+        var arena = compiled.ObjectCapabilities.Values.Any(keys =>
+            keys.Keys.Contains("Fire") || keys.Keys.Contains("Pulse"));
+        return new MatchProfile(compiled, arena);
+    }
 
     /// <summary>Разбор ключей хоста: --file добавляет DSL-файл, --server игнорируется,
     /// прочие аргументы передаются хосту.</summary>
@@ -369,12 +375,23 @@ public static class MatchHttp
             [(true, true)] = _ => ["http://localhost:5000"],
         };
 
-    private sealed record MatchProfile(CompiledGame Compiled)
+    private sealed record MatchProfile(CompiledGame Compiled, bool ArenaRules)
     {
         public GameDefinition Definition => Compiled.Definition;
         public GameBuilder Create(string id, IGameEventSink events) =>
-            new GameBuilder(id, AdapterFactoryBuilder.Create(typeof(MovementPolicies).Assembly), events)
-                .WithCompiledGame(Compiled);
+            ArenaRuleModes[ArenaRules](new GameBuilder(id,
+                AdapterFactoryBuilder.Create(typeof(MovementPolicies).Assembly), events)
+                .WithCompiledGame(Compiled));
+
+        private static readonly IReadOnlyDictionary<bool, Func<GameBuilder, GameBuilder>> ArenaRuleModes =
+            new Dictionary<bool, Func<GameBuilder, GameBuilder>>
+            {
+                [true] = builder => builder
+                    .WithRule(InertiaRule.Instance)
+                    .WithRule(CollisionCheckRule.Instance)
+                    .WithRule(ProjectileImpactRule.Instance),
+                [false] = builder => builder,
+            };
     }
 }
 
