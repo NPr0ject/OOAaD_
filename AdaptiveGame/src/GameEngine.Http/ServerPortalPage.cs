@@ -28,6 +28,10 @@ internal static class ServerPortalPage
         .pills { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 9px; }
         .pill { background: var(--panel2); border: 1px solid var(--line); border-radius: 999px; padding: 3px 9px; font-size: 11px; color: var(--muted); }
         .pill b { color: var(--ink); font-weight: 600; }
+        .hint { color: var(--muted); font-size: 11px; line-height: 1.45; margin: 0 0 9px; }
+        .hud { position: absolute; left: 12px; top: 10px; display: flex; gap: 7px; flex-wrap: wrap; pointer-events: none; }
+        .hud span { background: rgba(7, 14, 24, .78); border: 1px solid var(--line); border-radius: 999px; padding: 4px 10px; font-size: 11px; color: var(--muted); }
+        .hud b { color: var(--ink); }
         .btnrow { display: flex; flex-wrap: wrap; gap: 6px; }
         button { background: #172744; color: var(--ink); border: 1px solid #2b426d; border-radius: 7px; padding: 5px 10px; font-size: 11.5px; cursor: pointer; }
         button:hover { background: #1e3258; }
@@ -66,6 +70,12 @@ internal static class ServerPortalPage
         const angle = (a) => { if (a && typeof a.numerator === 'number' && a.denominator) return (a.numerator / a.denominator) * Math.PI * 2; return typeof a === 'number' ? a : null; };
         const fmt = (v) => { const p = vec(v); if (p) return '(' + Number(p.x.toFixed(2)) + ', ' + Number(p.y.toFixed(2)) + ')'; if (v && typeof v.numerator === 'number') return v.numerator + '/' + v.denominator; return typeof v === 'object' ? JSON.stringify(v) : String(v); };
         const log = (text, ok) => { const row = document.createElement('div'); row.className = 'ev'; row.innerHTML = '<span class="' + (ok === false ? 'err' : 'ok') + '">•</span> ' + String(text).replace(/</g, '&lt;'); $('feed').prepend(row); while ($('feed').childElementCount > 80) $('feed').lastElementChild.remove(); };
+        const eventNames = {
+          ProjectileSpawned: 'выстрел', AmmoSpent: 'патрон', DamageTaken: 'урон', ObjectDestroyed: 'объект уничтожен',
+          CollisionDetected: 'столкновение', GameFinished: 'матч завершён', ActionRejected: 'действие отклонено',
+          ObjectCreated: 'объект создан', GameStarted: 'матч начат', GameMigrated: 'матч перенесён',
+          RuleFailed: 'правило нарушено', GameStopped: 'игра остановлена'
+        };
         const request = async (url, options) => { const response = await fetch(url, options); const raw = await response.text(); let data = {}; try { data = raw ? JSON.parse(raw) : {}; } catch (e) { data = { raw }; } if (!response.ok) throw new Error((data.error || data.status || response.status) + ' (' + response.status + ')'); return data; };
         const post = (url, body) => request(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
 
@@ -118,6 +128,11 @@ internal static class ServerPortalPage
             if (!last || last.x !== v.x || last.y !== v.y) { trail.push(v); if (trail.length > 36) trail.shift(); }
           }
           $('sStatus').textContent = st.status; $('sTick').textContent = st.tick; $('sSeq').textContent = st.seq; $('sQueue').textContent = st.queue; $('sAuto').textContent = st.auto ? 'ON' : 'off'; $('sPlace').textContent = '#' + st.placement;
+          $('btnPlay').textContent = st.status === 'Finished' ? 'Матч завершён' : (st.auto ? 'Тики идут' : 'Запустить тики');
+          const fight = st.objects.filter(o => !o.destroyed && num(prop(o, 'HP')) !== null)
+            .map(o => '<span>' + o.id + ' · HP <b>' + Math.max(0, num(prop(o, 'HP'))) + '</b> · топливо <b>' + (num(prop(o, 'Fuel')) ?? '—') + '</b></span>').join('');
+          $('hud').innerHTML = '<span>тик <b>' + st.tick + '</b></span><span>команды <b>' + (st.auto ? 'авто' : 'вручную') + '</b></span>' + fight +
+            (st.winner ? '<span>победитель <b>' + st.winner + '</b></span>' : '');
           $('banner').textContent = st.status === 'Finished' ? (st.winner ? 'Победа: ' + st.winner : 'Матч завершён') : '';
         };
         const explode = (x, y, color, count, power) => {
@@ -128,7 +143,7 @@ internal static class ServerPortalPage
         const applyEvents = (feed) => {
           for (const event of (feed.events || [])) {
             if (event.index >= st.seen) st.seen = event.index + 1;
-            if (event.type !== 'TickCompleted' && event.type !== 'ObjectMoved') log(event.type + ': ' + event.message, !/Rejected|Failed|Denied/.test(event.type));
+            if (event.type !== 'TickCompleted' && event.type !== 'ObjectMoved') log((eventNames[event.type] || event.type) + ': ' + event.message, !/Rejected|Failed|Denied/.test(event.type));
             const posOf = (id) => { const o = st.objects.find(x => x.id === id); return o ? vec(prop(o, 'Position')) : null; };
             if (event.type === 'ObjectDestroyed') { const p = posOf((event.data || {}).objectId); if (p) explode(p.x, p.y, '#fb7185', 40, 2.4); }
             if (event.type === 'CollisionDetected') { const a = posOf((event.data || {}).firstId); const b = posOf((event.data || {}).secondId); const p = a && b ? { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } : (a || b); if (p) explode(p.x, p.y, '#fbbf24', 22, 1.6); }
@@ -221,7 +236,7 @@ internal static class ServerPortalPage
             try { args = JSON.parse($('argText').value || '{}'); } catch (e) { log('JSON аргументов: ' + e.message, false); return; }
             sendCommand($('cmdKey').value.trim(), $('cmdObject').value.trim(), args, 'form');
           };
-          $('btnPlay').onclick = async () => { try { await post(api + '/matches/' + encodeURIComponent(st.matchId) + '/simulation/start?intervalMs=150'); log('тики запущены', true); poll(); } catch (e) { log(e.message, false); } };
+          $('btnPlay').onclick = async () => { try { await post(api + '/matches/' + encodeURIComponent(st.matchId) + '/simulation/start?intervalMs=250'); log('тики запущены', true); poll(); } catch (e) { log(e.message, false); } };
           $('btnStop').onclick = async () => { try { await post(api + '/matches/' + encodeURIComponent(st.matchId) + '/simulation/stop'); log('тики остановлены', true); poll(); } catch (e) { log(e.message, false); } };
           $('btnStep').onclick = async () => { try { await post(api + '/matches/' + encodeURIComponent(st.matchId) + '/tick'); poll(); } catch (e) { log(e.message, false); } };
           $('btnRestart').onclick = async () => { try { await post(api + '/matches/' + encodeURIComponent(st.matchId) + '/restart'); log('матч перезапущен', true); poll(); } catch (e) { log(e.message, false); } };
@@ -254,6 +269,7 @@ internal static class ServerPortalPage
                     <span class="pill">тики <b id="sAuto">off</b></span>
                     <span class="pill">воркер <b id="sPlace">—</b></span>
                   </div>
+                  <div class="hint">Игра идёт по тикам: «Запустить тики» двигает объекты и тратит топливо автоматически, команды объектов выполняются в очереди. Обезвредьте соперника (HP = 0) — команда победит.</div>
                   <div class="btnrow">
                     <button id="btnPlay" class="primary">Запустить тики</button>
                     <button id="btnStop">Остановить тики</button>
@@ -273,7 +289,7 @@ internal static class ServerPortalPage
                 <section class="card"><h2>Объекты</h2><div id="objects">—</div></section>
                 <section class="card"><h2>Лента событий</h2><div id="feed" class="feed">—</div></section>
               </aside>
-              <section class="stage"><canvas id="view"></canvas><div id="banner"></div><div class="legend"><span>◆ объекты DSL</span><span>— шлейф</span><span>▭ ресурсы</span></div></section>
+              <section class="stage"><canvas id="view"></canvas><div id="hud" class="hud"></div><div id="banner"></div><div class="legend"><span>◆ объекты DSL</span><span>— шлейф</span><span>▭ ресурсы</span></div></section>
             </main>
             """);
         html.AppendLine("<script>").Append(Script).AppendLine("</script></body></html>");

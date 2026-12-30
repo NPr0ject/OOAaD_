@@ -1,6 +1,7 @@
 using System.Net;
 using GameEngine.Abstractions;
 using GameEngine.Adapters;
+using GameEngine.Commands;
 using GameEngine.Dsl;
 using GameEngine.Hosting;
 using GameEngine.Policies.Collisions;
@@ -389,7 +390,8 @@ public static class MatchHttp
                 [true] = builder => builder
                     .WithRule(InertiaRule.Instance)
                     .WithRule(CollisionCheckRule.Instance)
-                    .WithRule(ProjectileImpactRule.Instance),
+                    .WithRule(ProjectileImpactRule.Instance)
+                    .WithWinCondition("arena.last-team", LastTeamStanding.Instance),
                 [false] = builder => builder,
             };
     }

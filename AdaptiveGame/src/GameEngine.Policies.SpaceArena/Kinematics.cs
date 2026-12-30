@@ -136,6 +136,7 @@ public sealed class ProjectileImpactRule : IGameRule
         var source = projectile.Properties.GetValueOrDefault(SourceProperty);
         var target = context.Objects.Alive()
             .Where(item => !OwnSide(item, projectile.Id, source))
+            .Where(item => !item.Properties.ContainsKey(SourceProperty))
             .OrderBy(item => item.Id, StringComparer.Ordinal)
             .FirstOrDefault(item => CloseTo(item, projectile));
 

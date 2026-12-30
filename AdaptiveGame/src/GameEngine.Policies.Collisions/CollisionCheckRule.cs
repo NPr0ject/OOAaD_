@@ -39,15 +39,18 @@ public sealed class CollisionCheckRule : IGameRule
             var relative = Velocity(pair.First.Item) - Velocity(pair.Second.Item);
             var sizes = Size(pair.First.Item) + Size(pair.Second.Item);
             var contact = delta.Length <= sizes;
-            var swept = CollisionChecker.FindIntersections(
+            var reach = relative.Length + Size(pair.First.Item);
+            var swept = relative != Vector2.Zero && CollisionChecker.FindIntersections(
                 Square(pair.First.Position, Size(pair.First.Item)),
                 Square(pair.Second.Position, Size(pair.Second.Item)),
-                new GeometryPoint(relative.X, relative.Y)).Count > 0 && relative != Vector2.Zero;
+                new GeometryPoint(relative.X, relative.Y))
+                .Any(point => Distance(point, pair.First.Position) <= reach);
             _ = !(contact || swept) || Flow.Once(() => Report(context, pair.First, pair.Second));
         }
     }
 
-    private static void Report(GameRuleContext context, LocatedItem first, LocatedItem second) =>
+    private static void Report(GameRuleContext context, LocatedItem first, LocatedItem second)
+    {
         context.Events.Publish(new GameEvent(
             "CollisionDetected",
             $"Objects '{first.Item.Id}' and '{second.Item.Id}' collided.",
@@ -58,6 +61,42 @@ public sealed class CollisionCheckRule : IGameRule
                 ["firstPosition"] = first.Position,
                 ["secondPosition"] = second.Position
             }));
+        Damage(context, first.Item);
+        Damage(context, second.Item);
+    }
+
+    /// <summary>Контакт снимает единицу HP у объекта, если здоровье задано.</summary>
+    private static void Damage(GameRuleContext context, IGameItem item)
+    {
+        var target = item as IMutableGameItem;
+        var vulnerable = target is not null && item.Properties.GetValueOrDefault("HP") is double or int or long;
+        _ = !vulnerable || Flow.Once(() =>
+        {
+            var hp = Convert.ToDouble(target!.GetProperty("HP"), CultureInfo.InvariantCulture) - 1;
+            target.SetProperty("HP", hp);
+            context.Events.Publish(new GameEvent(
+                "DamageTaken",
+                $"Object '{item.Id}' took collision damage: HP = {hp}.",
+                new Dictionary<string, object?>
+                {
+                    ["objectId"] = item.Id,
+                    ["hp"] = hp
+                }));
+            _ = hp > 0 || Flow.Once(() => Destroy(context, item));
+        });
+    }
+
+    private static void Destroy(GameRuleContext context, IGameItem item)
+    {
+        context.Destroyed.MarkDestroyed(item.Id);
+        context.Events.Publish(new GameEvent(
+            "ObjectDestroyed",
+            $"Object '{item.Id}' was destroyed by collision.",
+            new Dictionary<string, object?> { ["objectId"] = item.Id }));
+    }
+
+    private static double Distance(GeometryPoint point, Vector2 origin) =>
+        Math.Sqrt(Math.Pow(point.X - origin.X, 2) + Math.Pow(point.Y - origin.Y, 2));
 
     private static double Size(IGameItem item) =>
         Convert.ToDouble(
