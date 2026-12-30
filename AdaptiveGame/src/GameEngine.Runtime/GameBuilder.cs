@@ -280,7 +280,8 @@ public sealed class GameBuilder
 
         return new GameBuildResult(definition, world, scope, session, initializationCommand)
         {
-            ArgumentValidator = (type, key) => FindFactory(type, key)?.Target as ICapabilityArgumentValidator
+            ArgumentValidator = (type, key) => FindFactory(type, key)?.Target as ICapabilityArgumentValidator,
+            CommandCatalog = CommandsForType,
         };
     }
 
@@ -314,6 +315,14 @@ public sealed class GameBuilder
     private CapabilityCommandFactory? FindFactory(string type, string key) =>
         _globalCapabilities.GetValueOrDefault(key) ??
         _objectTypes.GetValueOrDefault(type)?.Capabilities.GetValueOrDefault(key);
+
+    private IReadOnlyList<string> CommandsForType(string type) =>
+        _objectTypes.GetValueOrDefault(type)?.Capabilities.Keys
+            .Concat(_globalCapabilities.Keys)
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(key => key, StringComparer.Ordinal)
+            .ToArray()
+        ?? _globalCapabilities.Keys.OrderBy(key => key, StringComparer.Ordinal).ToArray();
 
     /// <summary>
     /// Имена и порядок параметров capability, объявленные её фабрикой. Это

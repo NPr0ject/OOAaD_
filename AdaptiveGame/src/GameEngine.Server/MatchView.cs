@@ -7,7 +7,8 @@ public sealed record MatchObjectView(
     string Id,
     string Type,
     bool Destroyed,
-    IReadOnlyDictionary<string, object?> Properties);
+    IReadOnlyDictionary<string, object?> Properties,
+    IReadOnlyList<string> Commands);
 
 /// <summary>Снимок состояния матча для API и админ-панели.</summary>
 public sealed record MatchStateView(

@@ -33,8 +33,19 @@ public static class MatchHttp
         app.UseApiGuard();
         app.UseRequestThrottle(CommandRateKey, new TokenBucketThrottle(120, 60,
             maxEntries: 10000, entryTtlSeconds: 3600));
+        MapServerUi(app);
         MapMatches(app, requireAccount: false);
         return app;
+    }
+
+    /// <summary>Серверные страницы: арена матчей и панель наблюдаемости.</summary>
+    private static void MapServerUi(WebApplication app)
+    {
+        app.MapGet("/", () => Results.Text(ServerPortalPage.HtmlPortal, "text/html; charset=utf-8"));
+        app.MapGet("/arena", () => Results.Text(ServerPortalPage.HtmlPortal, "text/html; charset=utf-8"));
+        app.MapGet("/admin", () => Results.Text(ServerAdminPage.HtmlAdmin, "text/html; charset=utf-8"));
+        app.MapGet("/admin.html", () => Results.Text(ServerAdminPage.HtmlAdmin, "text/html; charset=utf-8"));
+        app.MapGet("/favicon.ico", () => Results.NoContent());
     }
 
     /// <summary>Ключ дросселя: только POST .../commands, по игроку или адресу.</summary>

@@ -245,7 +245,8 @@ internal sealed class MatchInbox
                         item.Id,
                         item.Type,
                         Game.World.IsDestroyed(item.Id),
-                        new Dictionary<string, object?>(item.Properties, StringComparer.OrdinalIgnoreCase)))
+                        new Dictionary<string, object?>(item.Properties, StringComparer.OrdinalIgnoreCase),
+                        Game.CommandsFor(item.Type)))
                     .ToArray());
         }
     }

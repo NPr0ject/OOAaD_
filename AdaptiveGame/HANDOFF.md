@@ -83,7 +83,7 @@ dotnet build AdaptiveGame\GameEngine.sln
 # 0 warnings, 0 errors
 
 dotnet test AdaptiveGame\tests\GameEngine.Tests\GameEngine.Tests.csproj --no-build
-# 339 пройдено, 0 пропущено
+# 340 пройдено, 0 пропущено
 
 dotnet test AdaptiveGame\tests\GameEngine.ArchTests\GameEngine.ArchTests.csproj --no-build
 # 29 пройдено, 0 пропущено
@@ -95,7 +95,7 @@ dotnet run --project AdaptiveGame\src\GameEngine.Demo\GameEngine.Demo.csproj --n
 # demo показывает разные Movement для ship и tank в разных scope
 ```
 
-Итого 395 тестов. Полный прогон, включая demo по всем `games/*.game` и HTTP
+Итого 396 тестов. Полный прогон, включая demo по всем `games/*.game` и HTTP
 smoke, выполняет `AdaptiveGame\tools\verify.ps1`.
 
 ## Известные ограничения и риски
@@ -133,5 +133,6 @@ HTTP:
 ```powershell
 dotnet run --project AdaptiveGame\src\GameEngine.Http\GameEngine.Http.csproj -- --file C:\stud\5 sem\OOAIP\AdaptiveGame\games\starships.game --urls http://127.0.0.1:5099
 ```
+
 
 

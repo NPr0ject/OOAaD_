@@ -2,7 +2,7 @@
 
 Два слоя кода:
 * `GameServer/` (+ `GameServer.Tests/`, 84 теста) — **лабораторные прошлого семестра**: реализации задач 1–20 ТЗ №1, №2, №3;
-* `AdaptiveGame/` (+ 395 тестов) — адаптивный движок по новому ТЗ.
+* `AdaptiveGame/` (+ 396 тестов) — адаптивный движок по новому ТЗ.
 
 ## ТЗ №1: задачи 1–20
 
@@ -78,5 +78,6 @@
 * `AdaptiveGame/src/GameEngine.Abstractions/AngleOperations.cs` — расширения
   `Math.Cos(Angle)`/`Math.Sin(Angle)` без явного приведения к double.
 * Тесты: `CollisionDataFileTests`, `AngleOperationsTests`.
+
 
 

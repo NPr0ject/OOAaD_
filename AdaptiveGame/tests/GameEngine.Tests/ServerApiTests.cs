@@ -44,11 +44,36 @@ public sealed class ServerApiTests
         var state = await http.GetFromJsonAsync<MatchStateView>("/api/matches/movement-free");
         Assert.NotNull(state);
         Assert.True(state!.Tick >= 1);
-        Assert.Contains(state.Objects, item => item.Id == "red");
+        Assert.Contains(state.Objects, item => item.Id == "red" && item.Commands.Contains("Movement"));
 
         var feed = await http.GetFromJsonAsync<MatchEventFeedView>("/api/matches/movement-free/events?after=-1");
         Assert.NotNull(feed);
         Assert.True(feed!.Total >= 0);
+
+        var portal = await http.GetStringAsync("/");
+        Assert.Contains("<canvas", portal);
+        Assert.Contains("const api = '/api'", portal);
+        Assert.Contains("/matches", portal);
+        Assert.Contains("simulation/start", portal);
+        Assert.Contains("/admin", portal);
+        var arena = await http.GetStringAsync("/arena?game=movement-free");
+        Assert.Contains("AdaptiveGame", arena);
+        await app.StopAsync();
+    }
+
+    [Fact]
+    public async Task Admin_page_is_served_and_references_admin_state()
+    {
+        await using var app = MatchHttp.Build(ServerArgs());
+        app.MapAdminEndpoints();
+        await app.StartAsync();
+        using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        var page = await http.GetStringAsync("/admin");
+        Assert.Contains("панель сервера", page);
+        Assert.Contains("/api/admin", page);
+        Assert.Contains("workersBody", page);
+        Assert.Contains("перенос", page.ToLowerInvariant());
         await app.StopAsync();
     }
 

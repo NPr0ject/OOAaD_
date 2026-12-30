@@ -11,6 +11,12 @@ public sealed record GameBuildResult(
 {
     internal Func<string, string, ICapabilityArgumentValidator?>? ArgumentValidator { get; init; }
 
+    internal Func<string, IReadOnlyList<string>>? CommandCatalog { get; init; }
+
+    /// <summary>Список capability-команд, доступных объекту данного типа.</summary>
+    public IReadOnlyList<string> CommandsFor(string type) =>
+        CommandCatalog?.Invoke(type) ?? Array.Empty<string>();
+
     public string? ValidateArguments(string objectId, string key, IReadOnlyDictionary<string, object?> arguments)
     {
         var item = World.Find(objectId);
