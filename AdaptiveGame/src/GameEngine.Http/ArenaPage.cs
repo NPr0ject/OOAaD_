@@ -192,6 +192,18 @@ public static class ArenaPage
               '<pre>' + (props || '—') + '</pre>' + cmdRow + '</div>';
           }).join('');
           $('units').innerHTML = cards || '<div class="t">— нет живых объектов —</div>';
+          syncDefaults();
+        };
+        const syncDefaults = () => {
+          const live = (state.objects || []).filter(o => !o.destroyed && (o.commands || []).length);
+          const key = $('cmdKey').value.trim();
+          const id = $('cmdId').value.trim();
+          const valid = live.some(o => o.id === id && (o.commands || []).includes(key));
+          if (!valid) {
+            const first = live[0];
+            $('cmdKey').value = first ? first.commands[0] : '';
+            $('cmdId').value = first ? first.id : '';
+          }
         };
         const resize = () => {
           const dpr = window.devicePixelRatio || 1;

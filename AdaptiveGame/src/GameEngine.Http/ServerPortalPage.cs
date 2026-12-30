@@ -92,8 +92,19 @@ internal static class ServerPortalPage
           try {
             const base = api + '/matches/' + encodeURIComponent(st.matchId);
             const [state, feed] = await Promise.all([request(base), request(base + '/events?after=' + st.seen)]);
-            applyState(state); applyEvents(feed); renderObjects();
+            applyState(state); applyEvents(feed); renderObjects(); syncDefaults();
           } catch (e) { $('sStatus').textContent = 'нет связи'; log('опрос: ' + e.message, false); }
+        };
+        const syncDefaults = () => {
+          const live = (st.objects || []).filter(o => !o.destroyed && (o.commands || []).length);
+          const key = $('cmdKey').value.trim();
+          const id = $('cmdObject').value.trim();
+          const valid = live.some(o => o.id === id && (o.commands || []).includes(key));
+          if (!valid) {
+            const first = live[0];
+            $('cmdKey').value = first ? first.commands[0] : '';
+            $('cmdObject').value = first ? first.id : '';
+          }
         };
         const applyState = (s) => {
           const prev = {};
@@ -117,7 +128,7 @@ internal static class ServerPortalPage
         const applyEvents = (feed) => {
           for (const event of (feed.events || [])) {
             if (event.index >= st.seen) st.seen = event.index + 1;
-            if (event.type !== 'TickCompleted' && event.type !== 'ObjectMoved') log(event.type + ': ' + event.message, true);
+            if (event.type !== 'TickCompleted' && event.type !== 'ObjectMoved') log(event.type + ': ' + event.message, !/Rejected|Failed|Denied/.test(event.type));
             const posOf = (id) => { const o = st.objects.find(x => x.id === id); return o ? vec(prop(o, 'Position')) : null; };
             if (event.type === 'ObjectDestroyed') { const p = posOf((event.data || {}).objectId); if (p) explode(p.x, p.y, '#fb7185', 40, 2.4); }
             if (event.type === 'CollisionDetected') { const a = posOf((event.data || {}).firstId); const b = posOf((event.data || {}).secondId); const p = a && b ? { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } : (a || b); if (p) explode(p.x, p.y, '#fbbf24', 22, 1.6); }
