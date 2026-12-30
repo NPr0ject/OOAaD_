@@ -17,6 +17,8 @@ internal sealed class MatchInbox
     private readonly List<MatchEventView> _eventLog = new();
     private TimeSpan? _autoTickInterval;
     private int _nextEventIndex;
+    private int _migrating;
+    private int _migratingTarget = -1;
 
     public MatchInbox(Func<IGameEventSink, GameBuilder> create, LobbyPair? players = null,
         Action<GameBuildResult>? beforeStart = null, LobbyControlPolicy? control = null)
@@ -102,6 +104,48 @@ internal sealed class MatchInbox
     public bool CanAccess(string? accountId) =>
         Players is not { } pair || pair.First == accountId || pair.Second == accountId;
 
+    public bool IsMigrating => Volatile.Read(ref _migrating) != 0;
+
+    public int MigratingTarget => Volatile.Read(ref _migratingTarget);
+
+    /// <summary>Начинает заморозку матча перед переносом; false — уже мигрирует.</summary>
+    public bool TryBeginMigration(int targetWorkerId)
+    {
+        lock (Gate)
+        {
+            var begun = false;
+            _ = IsMigrating || Flow.Once(() =>
+            {
+                Volatile.Write(ref _migratingTarget, targetWorkerId);
+                Volatile.Write(ref _migrating, 1);
+                begun = true;
+            });
+            return begun;
+        }
+    }
+
+    public void AbortMigration()
+    {
+        lock (Gate)
+        {
+            Volatile.Write(ref _migrating, 0);
+            Volatile.Write(ref _migratingTarget, -1);
+        }
+    }
+
+    public void CompleteMigration()
+    {
+        lock (Gate)
+        {
+            Volatile.Write(ref _migrating, 0);
+            Volatile.Write(ref _migratingTarget, -1);
+            _events.Publish(new GameEvent(
+                "GameMigrated",
+                $"Match '{Game.Definition.Id}' moved to another worker.",
+                new Dictionary<string, object?> { ["gameId"] = Game.Definition.Id }));
+        }
+    }
+
     private static bool SameTeam(string team, IGameItem item) =>
         item.Properties.GetValueOrDefault("Team") is string objectTeam && team == objectTeam;
 
@@ -112,6 +156,19 @@ internal sealed class MatchInbox
          Game.World.Find(objectId) is { } item && _control(team, item));
 
     public MatchReceipt? Submit(MatchCommand command, string? accountId)
+    {
+        var migrating = MigratingReceipts[Volatile.Read(ref _migrating) != 0];
+        return migrating ?? SubmitCore(command, accountId);
+    }
+
+    private static readonly IReadOnlyDictionary<bool, MatchReceipt?> MigratingReceipts =
+        new Dictionary<bool, MatchReceipt?>
+        {
+            [true] = new MatchReceipt(EnqueueStatus.RejectedMigrating, null),
+            [false] = null,
+        };
+
+    private MatchReceipt? SubmitCore(MatchCommand command, string? accountId)
     {
         // Под Gate проверяем текущий мир до валидации DSL и резервирования ключа.
         switch ((command, accountId))

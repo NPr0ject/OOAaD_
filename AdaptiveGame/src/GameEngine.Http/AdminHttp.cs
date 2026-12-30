@@ -22,6 +22,9 @@ public sealed record AdminStateDocument(string ServerState, IReadOnlyList<AdminM
 {
     /// <summary>Снимки воркеров пула (заполняются серверным режимом).</summary>
     public IReadOnlyList<WorkerSnapshot> Workers { get; init; } = Array.Empty<WorkerSnapshot>();
+
+    /// <summary>Журнал завершённых переносов матчей (последние 100).</summary>
+    public IReadOnlyList<MigrationJournalEntry> Migrations { get; init; } = Array.Empty<MigrationJournalEntry>();
 }
 
 /// <summary>Строка сводки по одной игре: идентификатор, воркер и краткое состояние.</summary>
@@ -104,7 +107,7 @@ public static class AdminHttp
     }
 
     private static IResult MigrateCore(MatchLifecycle? lifecycle, string matchId, int workerId) =>
-        HandoffResults[lifecycle!.Handoff(matchId, workerId)](matchId, workerId, lifecycle);
+        HandoffResults[lifecycle!.Migrate(matchId, workerId)](matchId, workerId, lifecycle);
 
     private static readonly IReadOnlyDictionary<bool, Func<MatchLifecycle?, string, int, IResult>> MigrationResults =
         new Dictionary<bool, Func<MatchLifecycle?, string, int, IResult>>
@@ -118,7 +121,7 @@ public static class AdminHttp
         {
             [HandoffStatus.Moved] = (matchId, _, lifecycle) =>
                 Results.Accepted($"/api/matches/{Uri.EscapeDataString(matchId)}",
-                    new { matchId, placement = lifecycle.PlacementOf(matchId), status = "Moved" }),
+                    new { matchId, placement = lifecycle.PlacementOf(matchId), status = "Migrating" }),
             [HandoffStatus.SameWorker] = (_, workerId, _) =>
                 Results.Ok(new { workerId, status = "SameWorker" }),
             [HandoffStatus.NotFound] = (matchId, _, _) =>
@@ -127,6 +130,8 @@ public static class AdminHttp
                 Results.BadRequest(new { error = $"Worker {workerId} does not exist." }),
             [HandoffStatus.NotRunning] = (_, _, _) =>
                 Results.Conflict(new { error = "Server is not running." }),
+            [HandoffStatus.Migrating] = (matchId, _, _) =>
+                Results.Conflict(new { error = $"Match '{matchId}' is already migrating." }),
         };
 
     /// <summary>Изменение размера пула воркеров (увеличение/уменьшение числа потоков).</summary>
@@ -155,9 +160,17 @@ public static class AdminHttp
     private static readonly IReadOnlyDictionary<bool, Func<HttpContext, MatchLifecycle?, IResult>> Dumps =
         new Dictionary<bool, Func<HttpContext, MatchLifecycle?, IResult>>
         {
-            [true] = (_, lifecycle) => Results.Ok(DumpDocument(lifecycle!)),
+            [true] = (_, lifecycle) => ServerDump(lifecycle!),
             [false] = SingleDump,
         };
+
+    private static IResult ServerDump(MatchLifecycle lifecycle)
+    {
+        using (lifecycle.EnterMaintenance())
+        {
+            return Results.Ok(DumpDocument(lifecycle));
+        }
+    }
 
     /// <summary>Единый отказ admin-restore в single-режиме: публичного API запуска
     /// из произвольного снимка у single-хостинга нет.</summary>
@@ -218,11 +231,14 @@ public static class AdminHttp
     {
         try
         {
-            var outcomes = games.Select(entry => RestoreOne(lifecycle, entry)).ToArray();
-            return Results.Ok(new AdminRestoreResult(
-                outcomes.Count(outcome => outcome.Restored),
-                outcomes.Count(outcome => !outcome.Restored),
-                outcomes));
+            using (lifecycle.EnterMaintenance())
+            {
+                var outcomes = games.Select(entry => RestoreOne(lifecycle, entry)).ToArray();
+                return Results.Ok(new AdminRestoreResult(
+                    outcomes.Count(outcome => outcome.Restored),
+                    outcomes.Count(outcome => !outcome.Restored),
+                    outcomes));
+            }
         }
         catch (Exception error) when (error is JsonException or ArgumentException or InvalidOperationException)
         {
@@ -260,6 +276,7 @@ public static class AdminHttp
             .ToArray())
     {
         Workers = lifecycle.WorkerSnapshots(),
+        Migrations = lifecycle.Migrations,
     };
 
     private static AdminStateDocument SingleStateDocument(GameHttpRuntime game)

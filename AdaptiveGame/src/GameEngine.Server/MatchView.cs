@@ -48,6 +48,14 @@ public sealed record MigrateMatchRequest(int WorkerId);
 /// <summary>Запрос изменения размера пула воркеров.</summary>
 public sealed record ScaleWorkersRequest(int Count);
 
+/// <summary>Запись журнала переносов матчей между воркерами.</summary>
+public sealed record MigrationJournalEntry(
+    string MatchId,
+    int FromWorker,
+    int ToWorker,
+    DateTimeOffset RequestedAt,
+    DateTimeOffset CompletedAt);
+
 /// <summary>Сводка по матчу для списка /api/matches.</summary>
 public sealed record MatchSummaryView(
     string Id,

@@ -4,8 +4,11 @@ using Microsoft.AspNetCore.Http;
 
 namespace GameEngine.Http;
 
-/// <summary>Параметры защиты HTTP-слоя: лимит тела и число одновременных запросов.</summary>
-public sealed record ApiGuardOptions(long MaxBodyBytes = 1024 * 1024, int MaxConcurrentRequests = 64);
+/// <summary>Параметры защиты HTTP-слоя: лимит тела, таймаут чтения и число одновременных запросов.</summary>
+public sealed record ApiGuardOptions(
+    long MaxBodyBytes = 1024 * 1024,
+    int MaxConcurrentRequests = 64,
+    int ReadTimeoutMilliseconds = 2000);
 
 /// <summary>Ошибка HTTP-слоя с готовым статусом ответа.</summary>
 public sealed class ApiRequestException(int statusCode, string message) : Exception(message)
@@ -61,8 +64,29 @@ public static class ApiGuardExtensions
             var restorePath = (context.Request.Path.Value ?? string.Empty)
                 .StartsWith("/api/admin/restore", StringComparison.Ordinal);
             var limit = PathLimits[restorePath];
-            Require.That(context.Request.ContentLength is null || context.Request.ContentLength <= limit,
-                () => new ApiRequestException(StatusCodes.Status413PayloadTooLarge, "request body is too large"));
+            using var buffer = new MemoryStream();
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+            timeout.CancelAfter(guard.ReadTimeoutMilliseconds);
+            try
+            {
+                var chunk = new byte[8192];
+                var read = await context.Request.Body.ReadAsync(chunk, timeout.Token);
+                while (read > 0)
+                {
+                    Require.That(buffer.Length + read <= limit,
+                        () => new ApiRequestException(StatusCodes.Status413PayloadTooLarge, "request body is too large"));
+                    buffer.Write(chunk, 0, read);
+                    read = await context.Request.Body.ReadAsync(chunk, timeout.Token);
+                }
+            }
+            catch (OperationCanceledException) when (!context.RequestAborted.IsCancellationRequested)
+            {
+                throw new ApiRequestException(StatusCodes.Status408RequestTimeout, "request body timeout");
+            }
+
+            buffer.Position = 0;
+            context.Request.Body = buffer;
+            context.Request.ContentLength = buffer.Length;
 
             var acquired = await slots.WaitAsync(0);
             try

@@ -2,7 +2,10 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text;
 using GameEngine.Abstractions;
+using GameEngine.Adapters;
+using GameEngine.Commands;
 using GameEngine.Http;
+using GameEngine.Runtime;
 using GameEngine.Server;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
@@ -99,7 +102,37 @@ public sealed class ServerApiTests
         using var migrated = await http.PostAsJsonAsync(
             "/api/admin/matches/movement-free/migrate", new MigrateMatchRequest(target));
         Assert.True(migrated.StatusCode is HttpStatusCode.Accepted or HttpStatusCode.OK);
-        Assert.Equal(target, app.Services.GetRequiredService<MatchLifecycle>().PlacementOf("movement-free"));
+        var lifecycle = app.Services.GetRequiredService<MatchLifecycle>();
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline && lifecycle.PlacementOf("movement-free") != target)
+        {
+            await Task.Delay(20);
+        }
+
+        Assert.Equal(target, lifecycle.PlacementOf("movement-free"));
+        Assert.NotEmpty(lifecycle.Migrations);
+        await app.StopAsync();
+    }
+
+    [Fact]
+    public async Task Maintenance_window_rejects_commands_with_503_and_validates_methods()
+    {
+        await using var app = MatchHttp.Build(ServerArgs());
+        await app.StartAsync();
+        using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        var lifecycle = app.Services.GetRequiredService<MatchLifecycle>();
+        var move = new MatchCommand("Movement", "red", "maintenance-1");
+
+        using (lifecycle.EnterMaintenance())
+        {
+            using var blocked = await http.PostAsJsonAsync("/api/matches/movement-free/commands", move);
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, blocked.StatusCode);
+        }
+
+        using var allowed = await http.PostAsJsonAsync("/api/matches/movement-free/commands", move);
+        Assert.Equal(HttpStatusCode.Accepted, allowed.StatusCode);
+        using var wrongMethod = await http.DeleteAsync("/api/matches/movement-free/commands");
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, wrongMethod.StatusCode);
         await app.StopAsync();
     }
 

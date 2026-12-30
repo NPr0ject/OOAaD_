@@ -69,7 +69,7 @@ public static class AccountHttp
             app.UseAuthentication();
             var limits = new ThrottleOptions();
             app.UseRequestThrottle(http => http.User?.Identity?.Name,
-                new TokenBucketThrottle(limits.Capacity, limits.RefillRate));
+                new TokenBucketThrottle(limits.Capacity, limits.RefillRate, limits.MaxEntries, limits.EntryTtlSeconds));
             app.UseAuthorization();
 
             MatchEndpointSets[withMatches](app);

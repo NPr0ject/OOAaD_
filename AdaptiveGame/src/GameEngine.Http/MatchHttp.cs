@@ -31,7 +31,8 @@ public static class MatchHttp
         // Защита HTTP-слоя и дроссель команд: единый JSON ошибок, лимит тела,
         // ограничение параллельных запросов и per-player token bucket.
         app.UseApiGuard();
-        app.UseRequestThrottle(CommandRateKey, new TokenBucketThrottle(120, 60));
+        app.UseRequestThrottle(CommandRateKey, new TokenBucketThrottle(120, 60,
+            maxEntries: 10000, entryTtlSeconds: 3600));
         MapMatches(app, requireAccount: false);
         return app;
     }
@@ -281,7 +282,12 @@ public static class MatchHttp
                 new { status = receipt.Status.ToString(), receipt.Sequence }, statusCode: 429),
             [EnqueueStatus.RejectedDuplicate] = ConflictReceipt,
             [EnqueueStatus.RejectedNotRunning] = ConflictReceipt,
+            [EnqueueStatus.RejectedMigrating] = UnavailableReceipt,
+            [EnqueueStatus.RejectedMaintenance] = UnavailableReceipt,
         };
+
+    private static IResult UnavailableReceipt(string _, MatchReceipt receipt) =>
+        Results.Json(new { status = receipt.Status.ToString(), receipt.Sequence }, statusCode: 503);
 
     private static MatchProfile Prepare(string path) =>
         new(new DslCompiler(ArenaPolicies.Bindings).CompileFile(path));

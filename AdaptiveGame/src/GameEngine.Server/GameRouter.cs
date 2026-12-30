@@ -111,4 +111,11 @@ public sealed record WorkerSnapshot(
     bool IsBusy,
     int DispatchedGames,
     long CompletedCycles,
-    string? CurrentGameId);
+    string? CurrentGameId)
+{
+    public int QueueDepth { get; init; }
+    public int QueueCapacity { get; init; }
+    public long QueueEnqueued { get; init; }
+    public long QueueRejected { get; init; }
+    public int QueuePeakDepth { get; init; }
+}

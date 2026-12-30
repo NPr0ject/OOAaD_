@@ -36,7 +36,9 @@ public enum HandoffStatus
     /// <summary>Игра уже закреплена за этим воркером.</summary>
     SameWorker = 3,
     /// <summary>Сервер не в состоянии Running: перенос запрещён.</summary>
-    NotRunning = 4
+    NotRunning = 4,
+    /// <summary>Матч уже находится в процессе миграции.</summary>
+    Migrating = 5
 }
 
 /// <summary>Операции жизненного цикла сервера.</summary>
@@ -102,6 +104,8 @@ public sealed class GameServer
     private readonly ConcurrentDictionary<string, GameBuildResult> _games = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, int> _placements = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<int, WorkerLoop> _workers = new();
+    private readonly ConcurrentDictionary<int, WorkerCommandQueue> _queues = new();
+    private readonly WorkerQueueOptions _queueOptions;
     // Замки единственного исполнителя для игр без inbox: Handoff и TickGame
     // держат один и тот же замок, поэтому тик и перенос не пересекаются.
     private readonly ConcurrentDictionary<string, object> _executors = new(StringComparer.Ordinal);
@@ -114,13 +118,15 @@ public sealed class GameServer
     internal IReadOnlyDictionary<string, MatchInbox> Inboxes { get; init; } =
         new Dictionary<string, MatchInbox>();
 
-    public GameServer(IGameRouter router, IGameScheduler? scheduler = null)
+    public GameServer(IGameRouter router, IGameScheduler? scheduler = null, WorkerQueueOptions? queueOptions = null)
     {
         _router = router ?? throw new ArgumentNullException(nameof(router));
         _scheduler = scheduler ?? new RoundRobinScheduler();
+        _queueOptions = queueOptions ?? new WorkerQueueOptions();
         foreach (var workerId in Enumerable.Range(0, router.WorkerCount))
         {
             _workers[workerId] = new WorkerLoop(workerId, this);
+            _queues[workerId] = new WorkerCommandQueue(_queueOptions);
         }
     }
 
@@ -156,6 +162,112 @@ public sealed class GameServer
 
     /// <summary>Есть ли в пуле воркер с указанным номером.</summary>
     public bool HasWorker(int workerId) => _workers.ContainsKey(workerId);
+
+    /// <summary>Снимок очереди воркера (глубина, ёмкость, счётчики, пик).</summary>
+    public WorkerQueueSnapshot QueueSnapshot(int workerId)
+    {
+        var queue = _queues.GetValueOrDefault(workerId);
+        return queue?.Snapshot()
+            ?? new WorkerQueueSnapshot(0, _queueOptions.Capacity, 0, 0, 0, 0);
+    }
+
+    /// <summary>
+    /// Резервирует слот в очереди воркера, обслуживающего игру. Переполненная
+    /// очередь воркера отклоняет запрос до изменения состояния матча.
+    /// </summary>
+    public bool TryReserveCommandSlot(string gameId, out WorkerQueueTicket ticket, Action? barrier = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(gameId);
+        var workerId = _placements.GetValueOrDefault(gameId, -1);
+        WorkerQueueTicket? reserved = null;
+        try
+        {
+            reserved = _queues.GetValueOrDefault(workerId)?.Reserve(gameId, barrier);
+        }
+        catch (WorkerQueueFullException)
+        {
+            reserved = null;
+        }
+
+        ticket = reserved!;
+        return reserved is not null;
+    }
+
+    /// <summary>Помещает зарезервированную команду в очередь воркера и будит его.</summary>
+    public void CommitCommandSlot(string gameId, WorkerQueueTicket ticket)
+    {
+        ArgumentNullException.ThrowIfNull(ticket);
+        ticket.Commit();
+        var workerId = _placements.GetValueOrDefault(gameId, -1);
+        _ = _workers.GetValueOrDefault(workerId) is { } worker &&
+            Flow.Once(() => worker.Dispatch(gameId));
+    }
+
+    /// <summary>Ставит барьер миграции в очередь старого воркера игры.</summary>
+    public bool TryEnqueueBarrier(string gameId, Action barrier)
+    {
+        ArgumentNullException.ThrowIfNull(barrier);
+        var reserved = TryReserveCommandSlot(gameId, out var ticket, barrier);
+        _ = reserved && Flow.Once(ticket.Commit);
+        _ = reserved && Flow.Once(() => CommitDispatch(gameId));
+        return reserved;
+    }
+
+    private void CommitDispatch(string gameId)
+    {
+        var workerId = _placements.GetValueOrDefault(gameId, -1);
+        _ = _workers.GetValueOrDefault(workerId) is { } worker &&
+            Flow.Once(() => worker.Dispatch(gameId));
+    }
+
+    internal bool TryTakeWork(int workerId, out WorkerWorkItem item)
+    {
+        var queue = _queues.GetValueOrDefault(workerId);
+        item = null!;
+        return queue is not null && queue.TryTake(out item);
+    }
+
+    /// <summary>Обрабатывает единицу работы: локальный тик/барьер или пропуск после переноса.</summary>
+    internal bool HandleWork(int workerId, WorkerWorkItem work)
+    {
+        var placement = PlacementOf(work.GameId);
+        return WorkHandlers[placement == workerId](this, workerId, work);
+    }
+
+    private static readonly IReadOnlyDictionary<bool, Func<GameServer, int, WorkerWorkItem, bool>> WorkHandlers =
+        new Dictionary<bool, Func<GameServer, int, WorkerWorkItem, bool>>
+        {
+            [true] = (server, _, work) => server.HandleLocalWork(work),
+            [false] = (_, _, work) =>
+            {
+                work.Ticket.Complete();
+                return false;
+            },
+        };
+
+    private bool HandleLocalWork(WorkerWorkItem work)
+    {
+        var executed = false;
+        try
+        {
+            _ = work.Barrier is not null && Flow.Once(work.Barrier!);
+            _ = work.Barrier is not null || Flow.Once(() => executed = TickWork(work.GameId));
+        }
+        finally
+        {
+            work.Ticket.Complete();
+        }
+
+        return executed;
+    }
+
+    private bool TickWork(string gameId)
+    {
+        var executed = false;
+        var game = Find(gameId);
+        _ = game is null || Flow.Once(() => executed = TickGame(game!).CommandExecuted);
+        return executed;
+    }
 
     /// <summary>
     /// Проверяет допустимость операции в текущем состоянии по таблице переходов
@@ -424,6 +536,7 @@ public sealed class GameServer
         {
             var worker = new WorkerLoop(workerId, this);
             _workers[workerId] = worker;
+            _queues[workerId] = new WorkerCommandQueue(_queueOptions);
             _ = State == ServerState.Running && Flow.Once(worker.EnsureStarted);
         }
 
@@ -454,6 +567,8 @@ public sealed class GameServer
         {
             _ = _workers.TryRemove(workerId, out var worker) && worker is not null &&
                 Flow.Once(worker.Shutdown);
+            _ = _queues.TryRemove(workerId, out var queue) && queue is not null &&
+                Flow.Once(queue.Abandon);
         }
 
         foreach (var pair in _placements)
@@ -646,12 +761,20 @@ public sealed class GameServer
         public WorkerSnapshot Snapshot()
         {
             var dispatched = Interlocked.Read(ref _dispatchedGamesLong);
+            var queue = owner.QueueSnapshot(id);
             return new WorkerSnapshot(
                 id,
                 IsBusy: _currentGameId is not null,
                 (int)dispatched,
                 Interlocked.Read(ref _completedCycles),
-                _currentGameId);
+                _currentGameId)
+            {
+                QueueDepth = queue.Depth,
+                QueueCapacity = queue.Capacity,
+                QueueEnqueued = queue.Enqueued,
+                QueueRejected = queue.Rejected,
+                QueuePeakDepth = queue.PeakDepth,
+            };
         }
 
         private void Loop()
@@ -667,7 +790,7 @@ public sealed class GameServer
                 // Немедленный stop, рабочий такт или проверка тихого выхода —
                 // единая булева цепочка вместо россыпи if-сторожей.
                 if (reason == WorkerStopReason.Immediate ||
-                    TickOwnedGames(out var executedAny) ||
+                    ProcessPending(out var executedAny) ||
                     StopRequested())
                 {
                     return;
@@ -676,6 +799,28 @@ public sealed class GameServer
                 // Нет выполненных команд — ждём пробуждения или таймаута.
                 _ = executedAny || SleepIdle();
             }
+        }
+
+        /// <summary>
+        /// Обрабатывает очередь воркера до опустошения; если очередь пуста,
+        /// делает резервный обход закреплённых игр (для команд, поставленных
+        /// в игровую очередь напрямую).
+        /// </summary>
+        private bool ProcessPending(out bool executedAny)
+        {
+            executedAny = false;
+            var queued = false;
+            while (owner.TryTakeWork(id, out var work))
+            {
+                queued = true;
+                executedAny |= owner.HandleWork(id, work);
+            }
+
+            var fallbackExecuted = false;
+            var stopped = false;
+            _ = queued || Flow.Once(() => stopped = TickOwnedGames(out fallbackExecuted));
+            executedAny |= fallbackExecuted;
+            return stopped;
         }
 
         /// <summary>Один проход: все игры этого воркера, по одному тику каждая.
