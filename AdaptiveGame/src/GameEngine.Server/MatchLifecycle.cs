@@ -180,6 +180,96 @@ public sealed class MatchLifecycle : IMatchEndpoint, IDisposable
     /// <summary>Номер воркера, за которым закреплён матч; -1, если матч снят.</summary>
     public int PlacementOf(string matchId) => _server.PlacementOf(matchId);
 
+    /// <summary>Снимки воркеров для админ-состояния и дашборда.</summary>
+    public IReadOnlyList<WorkerSnapshot> WorkerSnapshots() => _server.WorkerSnapshots();
+
+    /// <summary>Текущее число воркеров.</summary>
+    public int WorkerCount => _server.WorkerCount;
+
+    /// <summary>Список сводок по всем матчам.</summary>
+    public IReadOnlyList<MatchSummaryView> Summaries() =>
+        MatchIds
+            .OrderBy(id => id, StringComparer.Ordinal)
+            .Select(id => _server.Inboxes.GetValueOrDefault(id)?.Summary(PlacementOf(id)))
+            .Where(summary => summary is not null)
+            .Select(summary => summary!)
+            .ToArray();
+
+    /// <summary>Снимок одного матча; null — матч не найден.</summary>
+    public MatchStateView? Describe(string matchId)
+    {
+        lock (_lifecycle)
+        {
+            MatchStateView? state = null;
+            _ = _server.Inboxes.GetValueOrDefault(matchId) is { } inbox &&
+                Flow.Once(() => state = inbox.Describe(PlacementOf(matchId)));
+            return state;
+        }
+    }
+
+    /// <summary>Лента событий матча; null — матч не найден.</summary>
+    public MatchEventFeedView? Events(string matchId, int after)
+    {
+        lock (_lifecycle)
+        {
+            MatchEventFeedView? feed = null;
+            _ = _server.Inboxes.GetValueOrDefault(matchId) is { } inbox &&
+                Flow.Once(() => feed = inbox.Events(after));
+            return feed;
+        }
+    }
+
+    /// <summary>Ручной тик матча; null — матч не найден.</summary>
+    public TickResult? Tick(string matchId)
+    {
+        lock (_lifecycle)
+        {
+            TickResult? result = null;
+            _ = _closing == 0 && _server.Inboxes.ContainsKey(matchId) &&
+                Flow.Once(() => result = _server.Tick(matchId));
+            return result;
+        }
+    }
+
+    /// <summary>Включает автотик матча; false — матч не найден, закрыт или не Running.</summary>
+    public bool EnableAutoTick(string matchId, TimeSpan interval)
+    {
+        lock (_lifecycle)
+        {
+            var enabled = false;
+            _ = _closing == 0 && _server.Inboxes.GetValueOrDefault(matchId) is { } inbox &&
+                Flow.Once(() => enabled = inbox.EnableAutoTick(interval));
+            return enabled;
+        }
+    }
+
+    /// <summary>Останавливает автотик матча; false — матч не найден или сервер закрыт.</summary>
+    public bool DisableAutoTick(string matchId)
+    {
+        lock (_lifecycle)
+        {
+            var disabled = false;
+            _ = _closing == 0 && _server.Inboxes.GetValueOrDefault(matchId) is { } inbox &&
+                Flow.Once(() =>
+                {
+                    inbox.DisableAutoTick();
+                    disabled = true;
+                });
+            return disabled;
+        }
+    }
+
+    /// <summary>Изменяет размер пула воркеров.</summary>
+    public int ScaleWorkers(int count)
+    {
+        lock (_lifecycle)
+        {
+            Require.That(_closing == 0,
+                () => new InvalidOperationException("Server is closing; worker pool cannot be resized."));
+            return _server.ScaleWorkers(count);
+        }
+    }
+
     /// <summary>Состояние игрового сервера: readiness и админ-эндпоинты.</summary>
     public ServerState ServerState => _server.State;
 

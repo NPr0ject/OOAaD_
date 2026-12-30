@@ -28,8 +28,26 @@ public static class MatchHttp
     public static WebApplication Build(string[] args)
     {
         var app = CreateBuilder(args).Build();
+        // Защита HTTP-слоя и дроссель команд: единый JSON ошибок, лимит тела,
+        // ограничение параллельных запросов и per-player token bucket.
+        app.UseApiGuard();
+        app.UseRequestThrottle(CommandRateKey, new TokenBucketThrottle(120, 60));
         MapMatches(app, requireAccount: false);
         return app;
+    }
+
+    /// <summary>Ключ дросселя: только POST .../commands, по игроку или адресу.</summary>
+    private static string? CommandRateKey(HttpContext http)
+    {
+        var path = http.Request.Path.Value ?? string.Empty;
+        var isCommand = http.Request.Method == HttpMethods.Post &&
+            path.EndsWith("/commands", StringComparison.Ordinal);
+        return isCommand
+            ? http.Request.Headers["X-Player-Id"].FirstOrDefault()
+                ?? http.User?.Identity?.Name
+                ?? http.Connection.RemoteIpAddress?.ToString()
+                ?? "local"
+            : null;
     }
 
     internal static WebApplicationBuilder CreateBuilder(string[] args, MatchmakingOptions? matchmaking = null)
@@ -84,6 +102,7 @@ public static class MatchHttp
     {
         // Запуск и проверка уникальности ID до приёма первого запроса.
         _ = app.Services.GetRequiredService<IMatchEndpoint>();
+        MatchLists[requireAccount](app);
         var matches = app.MapGroup("/api/matches/{matchId}");
         var accountKey = new object();
         MatchAccountGuards.GetValueOrDefault(requireAccount)?.Invoke(app, matches, accountKey);
@@ -95,7 +114,60 @@ public static class MatchHttp
             HttpResponses.Found(endpoint.Find(matchId, sequence)));
         matches.MapPost("/restart", (string matchId, IMatchEndpoint endpoint) =>
             RestartResults[endpoint.Restart(matchId)]);
+        matches.MapGet("", (string matchId, MatchLifecycle lifecycle) =>
+            HttpResponses.Found(lifecycle.Describe(matchId)));
+        matches.MapGet("/events", (string matchId, int? after, MatchLifecycle lifecycle) =>
+            HttpResponses.Found(lifecycle.Events(matchId, after ?? -1)));
+        matches.MapPost("/tick", (string matchId, MatchLifecycle lifecycle) =>
+        {
+            var result = lifecycle.Tick(matchId);
+            return TickResults[result is not null](result!);
+        });
+        matches.MapPost("/simulation/start", (string matchId, int? intervalMs, MatchLifecycle lifecycle) =>
+        {
+            var interval = TimeSpan.FromMilliseconds(Math.Max(1, intervalMs ?? 100));
+            var enabled = lifecycle.EnableAutoTick(matchId, interval);
+            return SimulationStartResults[enabled](matchId, interval);
+        });
+        matches.MapPost("/simulation/stop", (string matchId, MatchLifecycle lifecycle) =>
+            SimulationStopResults[lifecycle.DisableAutoTick(matchId)](matchId));
     }
+
+    /// <summary>Список матчей: в account-режиме требует авторизации.</summary>
+    private static readonly IReadOnlyDictionary<bool, Action<WebApplication>> MatchLists =
+        new Dictionary<bool, Action<WebApplication>>
+        {
+            [false] = app => app.MapGet("/api/matches",
+                (MatchLifecycle lifecycle) => Results.Ok(lifecycle.Summaries())),
+            [true] = app => app.MapGet("/api/matches",
+                (MatchLifecycle lifecycle) => Results.Ok(lifecycle.Summaries())).RequireAuthorization(),
+        };
+
+    private static readonly IReadOnlyDictionary<bool, Func<TickResult, IResult>> TickResults =
+        new Dictionary<bool, Func<TickResult, IResult>>
+        {
+            [false] = _ => Results.NotFound(),
+            [true] = result => Results.Ok(new MatchTickView(
+                result.CommandExecuted,
+                result.Envelope?.Sequence,
+                result.Envelope?.CommandKey,
+                result.Error?.Message)),
+        };
+
+    private static readonly IReadOnlyDictionary<bool, Func<string, TimeSpan, IResult>> SimulationStartResults =
+        new Dictionary<bool, Func<string, TimeSpan, IResult>>
+        {
+            [true] = (matchId, interval) => Results.Ok(new MatchSimulationView(
+                matchId, true, Convert.ToInt32(interval.TotalMilliseconds))),
+            [false] = (matchId, _) => Results.Conflict(new { error = $"Match '{matchId}' is not running." }),
+        };
+
+    private static readonly IReadOnlyDictionary<bool, Func<string, IResult>> SimulationStopResults =
+        new Dictionary<bool, Func<string, IResult>>
+        {
+            [true] = matchId => Results.Ok(new MatchSimulationView(matchId, false, 0)),
+            [false] = matchId => Results.NotFound(new { error = $"Match '{matchId}' was not found." }),
+        };
 
     internal static void ConfigureLocalBinding(WebApplicationBuilder builder)
     {

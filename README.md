@@ -9,7 +9,7 @@
 
 | Каталог | Что это |
 | --- | --- |
-| `AdaptiveGame/` | Адаптивный игровой движок: поведение игры описывается DSL-файлом (`games/*.game`) и policy-библиотеками, а не правкой ядра. 15 проектов: `src/GameEngine.{Abstractions,IoC,Adapters,Commands,Policies.*,Dsl,Runtime,Hosting,Serialization,Server,Http,Demo,Analyzers}` + 3 тестовых |
+| `AdaptiveGame/` | Адаптивный игровой движок: поведение игры описывается DSL-файлом (`games/*.game`) и policy-библиотеками, а не правкой ядра. 17 проектов: 14 в `src/` (`Abstractions`, `IoC`, `Adapters`, `Commands`, `Policies.*`, `Dsl`, `Runtime`, `Hosting`, `Serialization`, `Server`, `Http`, `Demo`, `Analyzers`) + 3 тестовых |
 | `GameServer/`, `GameServer.Tests/` | Серверная часть прошлого семестра (IoC, команды, стратегии) — сохраняется как референс |
 
 ## Как собрать и проверить
@@ -54,3 +54,4 @@ GE0001–GE0004, тесты, demo smoke, замер ветвлений).
 
 Задачи шли отдельными ветками `stage/**` (этапы движка) и `work/p*-*`
 (функциональные задачи) через pull request'ы — см. закрытые PR репозитория.
+

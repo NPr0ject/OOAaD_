@@ -191,4 +191,36 @@ public sealed class CollisionTests
             CollisionDataGenerator.KeyFor("Asteroid", "Ship"));
         Assert.StartsWith("Collision.", CollisionDataGenerator.KeyFor("A", "B"));
     }
+
+    [Fact]
+    public void Collision_rule_reports_contact_and_sweep_between_moving_objects()
+    {
+        var events = new InMemoryGameEventSink();
+        var game = new GameBuilder("collision-rule", AdapterFactoryBuilder.Create(), events)
+            .WithTeam("Red")
+            .WithObjectType("Unit", type => type
+                .Property("Position", Vector2.Zero)
+                .Property("Velocity", new Vector2(1, 0))
+                .Property("CollisionSize", 1.0))
+            .WithInitialObject("a", "Unit", new Dictionary<string, object?>
+            {
+                ["Position"] = new Vector2(0, 0), ["Velocity"] = new Vector2(1, 0), ["Team"] = "Red"
+            })
+            .WithInitialObject("b", "Unit", new Dictionary<string, object?>
+            {
+                ["Position"] = new Vector2(2.5, 0), ["Velocity"] = new Vector2(0, 0), ["Team"] = "Red"
+            })
+            .WithRule(CollisionCheckRule.Instance)
+            .WithCapability("Act", (_, _, _) => new NullCommand())
+            .BuildAndStart();
+
+        game.Session.Enqueue(
+            "Act",
+            new Dictionary<string, object?> { ["objectId"] = "a" },
+            "noop");
+        Assert.NotNull(game.Session.Tick());
+        Assert.Contains(events.Events, e => e.Type == "CollisionDetected"
+            && e.Data is not null
+            && (string?)e.Data["firstId"] == "a");
+    }
 }

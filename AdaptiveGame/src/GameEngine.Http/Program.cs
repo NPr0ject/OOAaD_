@@ -78,6 +78,8 @@ internal static class HttpEntry
         builder.Services.AddSingleton(runtime);
 
         var app = builder.Build();
+        app.UseApiGuard();
+
         MapDashboard(app, gameId: Path.GetFileNameWithoutExtension(gameFile));
         OperationsHttp.MapOperationsEndpoints(app);
         AdminHttp.MapAdminEndpoints(app);

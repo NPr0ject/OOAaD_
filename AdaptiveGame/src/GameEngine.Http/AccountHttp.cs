@@ -64,6 +64,7 @@ public static class AccountHttp
 
             // Явная цепочка промежуточных слоёв: аутентификация и лимит запросов
             // должны выполниться до авторизации, авторизация — до эндпоинтов.
+            app.UseApiGuard();
             app.UseRouting();
             app.UseAuthentication();
             var limits = new ThrottleOptions();

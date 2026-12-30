@@ -151,6 +151,12 @@ public sealed class GameServer
 
     public IGameRouter Router => _router;
 
+    /// <summary>Текущее число воркеров пула.</summary>
+    public int WorkerCount => _workers.Count;
+
+    /// <summary>Есть ли в пуле воркер с указанным номером.</summary>
+    public bool HasWorker(int workerId) => _workers.ContainsKey(workerId);
+
     /// <summary>
     /// Проверяет допустимость операции в текущем состоянии по таблице переходов
     /// и переводит сервер в целевое состояние под блокировкой.
@@ -185,9 +191,10 @@ public sealed class GameServer
     public void Attach(GameBuildResult game)
     {
         ArgumentNullException.ThrowIfNull(game);
-        var workerId = _router.Route(game.Definition.Id);
+        var workerId = Math.Abs(_router.Route(game.Definition.Id)) % _workers.Count;
         _games[game.Definition.Id] = game;
         _placements[game.Definition.Id] = workerId;
+        (_router as IMutableGameRouter)?.Assign(game.Definition.Id, workerId);
         MetricsRegistry.Register(game.Session.Metrics);
 
         // Работающий сервер сразу будит воркера игры.
@@ -201,6 +208,7 @@ public sealed class GameServer
         var removed = _games.TryRemove(gameId, out var game);
         // Замок из _executors есть только у игр без inbox; TryRemove безопасен.
         _ = removed && _executors.TryRemove(gameId, out _);
+        _ = removed && Flow.Once(() => (_router as IMutableGameRouter)?.Remove(gameId));
         return removed && (MetricsRegistry.Unregister(game!.Session.Metrics.SessionId)
             | _placements.TryRemove(gameId, out _));
     }
@@ -251,6 +259,7 @@ public sealed class GameServer
             }
 
             _placements[gameId] = targetWorkerId;
+            (_router as IMutableGameRouter)?.Assign(gameId, targetWorkerId);
         }
 
         target.Dispatch(gameId);
@@ -410,6 +419,7 @@ public sealed class GameServer
         Require.That(targetWorkerCount > 0,
             () => new ArgumentOutOfRangeException(nameof(targetWorkerCount), "Target worker count must be positive."));
 
+        (_router as IMutableGameRouter)?.Resize(targetWorkerCount);
         foreach (var workerId in Enumerable.Range(0, targetWorkerCount).Where(id => !_workers.ContainsKey(id)))
         {
             var worker = new WorkerLoop(workerId, this);
@@ -446,6 +456,11 @@ public sealed class GameServer
                 Flow.Once(worker.Shutdown);
         }
 
+        foreach (var pair in _placements)
+        {
+            (_router as IMutableGameRouter)?.Assign(pair.Key, pair.Value);
+        }
+
         return _workers.Count;
     }
 
@@ -480,6 +495,15 @@ public sealed class GameServer
         }
 
         return moved;
+    }
+
+    /// <summary>Один ручной тик прикреплённой игры (HTTP/админ-операция).</summary>
+    public TickResult Tick(string gameId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(gameId);
+        var game = Find(gameId)
+            ?? throw new KeyNotFoundException($"Game '{gameId}' is not attached to the server.");
+        return TickGame(game);
     }
 
     /// <summary>Один тик игры на текущем потоке с явной установкой scope.</summary>

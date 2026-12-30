@@ -4,6 +4,7 @@ using GameEngine.Adapters;
 using GameEngine.Dsl;
 using GameEngine.Hosting;
 using GameEngine.IoC;
+using GameEngine.Policies.Collisions;
 using GameEngine.Policies.SpaceArena;
 using GameEngine.Runtime;
 using GameEngine.Serialization;
@@ -84,8 +85,9 @@ public sealed class GameHttpRuntime
         var adapters = AdapterFactoryBuilder.Create(typeof(MovementPolicies).Assembly);
         return new GameBuilder(gameId, adapters, _events)
             .WithCompiledGame(compiled)
-            // Кинематика арены — из policy-библиотеки: инерция и попадания снарядов.
+            // Кинематика арены — из policy-библиотеки: инерция, столкновения и попадания снарядов.
             .WithRule(InertiaRule.Instance)
+            .WithRule(CollisionCheckRule.Instance)
             .WithRule(ProjectileImpactRule.Instance)
             .Build();
     }
