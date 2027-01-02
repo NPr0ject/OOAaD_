@@ -240,31 +240,46 @@ public sealed class MatchLifecycle : IMatchEndpoint, IDisposable
     {
         lock (_lifecycle)
         {
-            if (_closing != 0 || _server.State != ServerState.Running)
-            {
-                return HandoffStatus.NotRunning;
-            }
-
             var from = PlacementOf(matchId);
             var inbox = _matches.GetValueOrDefault(matchId);
-            if (!_server.HasWorker(targetWorkerId))
-            {
-                return HandoffStatus.UnknownWorker;
-            }
-
-            if (inbox is null || from < 0)
-            {
-                return HandoffStatus.NotFound;
-            }
-
-            if (from == targetWorkerId)
-            {
-                return HandoffStatus.SameWorker;
-            }
-
-            return StartMigration(matchId, targetWorkerId, from, inbox);
+            return RefuseMigration(targetWorkerId, from, inbox)
+                ?? StartMigration(matchId, targetWorkerId, from, inbox!);
         }
     }
+
+    private HandoffStatus? RefuseMigration(int targetWorkerId, int from, MatchInbox? inbox) =>
+        RunningRefusals[_closing == 0 && _server.State == ServerState.Running]
+        ?? WorkerRefusals[_server.HasWorker(targetWorkerId)]
+        ?? InboxRefusals[inbox is not null && from >= 0]
+        ?? SameWorkerRefusals[from != targetWorkerId];
+
+    private static readonly IReadOnlyDictionary<bool, HandoffStatus?> RunningRefusals =
+        new Dictionary<bool, HandoffStatus?>
+        {
+            [true] = null,
+            [false] = HandoffStatus.NotRunning,
+        };
+
+    private static readonly IReadOnlyDictionary<bool, HandoffStatus?> WorkerRefusals =
+        new Dictionary<bool, HandoffStatus?>
+        {
+            [true] = null,
+            [false] = HandoffStatus.UnknownWorker,
+        };
+
+    private static readonly IReadOnlyDictionary<bool, HandoffStatus?> InboxRefusals =
+        new Dictionary<bool, HandoffStatus?>
+        {
+            [true] = null,
+            [false] = HandoffStatus.NotFound,
+        };
+
+    private static readonly IReadOnlyDictionary<bool, HandoffStatus?> SameWorkerRefusals =
+        new Dictionary<bool, HandoffStatus?>
+        {
+            [true] = null,
+            [false] = HandoffStatus.SameWorker,
+        };
 
     private HandoffStatus StartMigration(string matchId, int targetWorkerId, int from, MatchInbox inbox)
     {
@@ -275,9 +290,16 @@ public sealed class MatchLifecycle : IMatchEndpoint, IDisposable
                 () => FinishMigration(matchId, inbox, from, targetWorkerId));
             _ = begun && !queued && Flow.Once(inbox.AbortMigration);
             _ = queued && Flow.Once(() => RememberRequested(matchId, DateTimeOffset.UtcNow));
-            return begun && queued ? HandoffStatus.Moved : HandoffStatus.Migrating;
+            return StartStatuses[begun && queued];
         }
     }
+
+    private static readonly IReadOnlyDictionary<bool, HandoffStatus> StartStatuses =
+        new Dictionary<bool, HandoffStatus>
+        {
+            [true] = HandoffStatus.Moved,
+            [false] = HandoffStatus.Migrating,
+        };
 
     private void FinishMigration(string matchId, MatchInbox inbox, int from, int targetWorkerId)
     {

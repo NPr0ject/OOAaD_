@@ -56,13 +56,18 @@ public static class MatchHttp
         var path = http.Request.Path.Value ?? string.Empty;
         var isCommand = http.Request.Method == HttpMethods.Post &&
             path.EndsWith("/commands", StringComparison.Ordinal);
-        return isCommand
-            ? http.Request.Headers["X-Player-Id"].FirstOrDefault()
+        return CommandRateKeys[isCommand](http);
+    }
+
+    private static readonly IReadOnlyDictionary<bool, Func<HttpContext, string?>> CommandRateKeys =
+        new Dictionary<bool, Func<HttpContext, string?>>
+        {
+            [false] = _ => null,
+            [true] = http => http.Request.Headers["X-Player-Id"].FirstOrDefault()
                 ?? http.User?.Identity?.Name
                 ?? http.Connection.RemoteIpAddress?.ToString()
-                ?? "local"
-            : null;
-    }
+                ?? "local",
+        };
 
     internal static WebApplicationBuilder CreateBuilder(string[] args, MatchmakingOptions? matchmaking = null)
     {

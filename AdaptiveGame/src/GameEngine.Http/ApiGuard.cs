@@ -103,13 +103,18 @@ public static class ApiGuardExtensions
         return app;
     }
 
-    private static async Task WriteError(HttpContext context, int status, string message)
-    {
-        if (context.Response.HasStarted)
-        {
-            return;
-        }
+    private static Task WriteError(HttpContext context, int status, string message) =>
+        ErrorWriters[context.Response.HasStarted](context, status, message);
 
+    private static readonly IReadOnlyDictionary<bool, Func<HttpContext, int, string, Task>> ErrorWriters =
+        new Dictionary<bool, Func<HttpContext, int, string, Task>>
+        {
+            [true] = (_, _, _) => Task.CompletedTask,
+            [false] = WriteJsonError,
+        };
+
+    private static async Task WriteJsonError(HttpContext context, int status, string message)
+    {
         context.Response.StatusCode = status;
         context.Response.ContentType = "application/json; charset=utf-8";
         context.Response.Headers.RetryAfter = RetryAfterValues[status is 429 or 503];

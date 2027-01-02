@@ -176,14 +176,7 @@ public sealed class WorkerCommandQueue
     {
         lock (_sync)
         {
-            if (_items.Count == 0)
-            {
-                item = null!;
-                return false;
-            }
-
-            item = _items.Dequeue();
-            return true;
+            return _items.TryDequeue(out item!);
         }
     }
 
