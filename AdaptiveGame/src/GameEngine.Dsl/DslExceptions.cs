@@ -4,7 +4,14 @@ namespace GameEngine.Dsl;
 internal static class DslErrorText
 {
     internal static string Decorate(string label, string position, int line, string message) =>
-        line > 0 ? $"{label} at {position}: {message}" : message;
+        Decorators[line > 0](label, position, message);
+
+    private static readonly IReadOnlyDictionary<bool, Func<string, string, string, string>> Decorators =
+        new Dictionary<bool, Func<string, string, string, string>>
+        {
+            [true] = (label, position, message) => $"{label} at {position}: {message}",
+            [false] = (_, _, message) => message,
+        };
 }
 
 public sealed class DslParseException : Exception

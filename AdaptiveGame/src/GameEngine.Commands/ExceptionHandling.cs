@@ -31,12 +31,19 @@ public sealed class ExceptionHandler : IExceptionHandler
         ArgumentNullException.ThrowIfNull(command);
         ArgumentNullException.ThrowIfNull(exception);
 
-        return attempt > MaxAttempts
-            ? ExceptionHandlingAction.Escalate
-            : (FindMostSpecific(exception.GetType()) ?? DefaultStrategy)
-                ?.Decide(command, exception, attempt)
-                ?? ExceptionHandlingAction.Escalate;
+        return Decisions[attempt <= MaxAttempts](this, command, exception, attempt);
     }
+
+    private static readonly IReadOnlyDictionary<bool,
+        Func<ExceptionHandler, ICommand, Exception, int, ExceptionHandlingAction>> Decisions =
+        new Dictionary<bool, Func<ExceptionHandler, ICommand, Exception, int, ExceptionHandlingAction>>
+        {
+            [true] = (handler, command, exception, attempt) =>
+                (handler.FindMostSpecific(exception.GetType()) ?? handler.DefaultStrategy)
+                    ?.Decide(command, exception, attempt)
+                ?? ExceptionHandlingAction.Escalate,
+            [false] = (_, _, _, _) => ExceptionHandlingAction.Escalate,
+        };
 
     /// <summary>
     /// Наиболее конкретный тип: минимальная дистанция по цепочке базовых типов;
@@ -88,10 +95,17 @@ public sealed class RetryStrategy(int maxAttempts, IExceptionHandlingStrategy? f
         ArgumentNullException.ThrowIfNull(command);
         ArgumentNullException.ThrowIfNull(exception);
 
-        return attempt < maxAttempts
-            ? ExceptionHandlingAction.Retry
-            : fallback?.Decide(command, exception, attempt) ?? ExceptionHandlingAction.Escalate;
+        return RetryDecisions[attempt < maxAttempts](fallback, command, exception, attempt);
     }
+
+    private static readonly IReadOnlyDictionary<bool,
+        Func<IExceptionHandlingStrategy?, ICommand, Exception, int, ExceptionHandlingAction>> RetryDecisions =
+        new Dictionary<bool, Func<IExceptionHandlingStrategy?, ICommand, Exception, int, ExceptionHandlingAction>>
+        {
+            [true] = (_, _, _, _) => ExceptionHandlingAction.Retry,
+            [false] = (fallback, command, exception, attempt) =>
+                fallback?.Decide(command, exception, attempt) ?? ExceptionHandlingAction.Escalate,
+        };
 }
 
 /// <summary>

@@ -24,9 +24,7 @@ public sealed record GameBuildResult(
 
         // Null-вердикт валидатора означает «аргументы корректны»; путь без
         // валидатора — только когда его нет вовсе.
-        return validator is not null
-            ? validator.ValidateArguments(arguments)
-            : MissingArgumentsReasons[arguments.Count == 0](arguments);
+        return ArgumentValidations[validator is not null](validator, arguments);
     }
 
     /// <summary>
@@ -52,5 +50,13 @@ public sealed record GameBuildResult(
         {
             [true] = _ => null,
             [false] = _ => "No named arguments declared for this object and command.",
+        };
+
+    private static readonly IReadOnlyDictionary<bool,
+        Func<ICapabilityArgumentValidator?, IReadOnlyDictionary<string, object?>, string?>> ArgumentValidations =
+        new Dictionary<bool, Func<ICapabilityArgumentValidator?, IReadOnlyDictionary<string, object?>, string?>>
+        {
+            [true] = (validator, arguments) => validator!.ValidateArguments(arguments),
+            [false] = (_, arguments) => MissingArgumentsReasons[arguments.Count == 0](arguments),
         };
 }

@@ -28,7 +28,7 @@ internal static class DslCallValidator
             {
                 var call = (DslCallStatement)statement;
                 var argument = call.Arguments.FirstOrDefault() as DslIdentifier;
-                calls.Add(new CallSite(call, argument is null ? null : types.GetValueOrDefault(argument.Name)));
+                calls.Add(new CallSite(call, types.GetValueOrDefault(argument?.Name ?? string.Empty)));
             },
             [typeof(DslLetStatement)] = (statement, types, _, _) =>
                 types.Remove(((DslLetStatement)statement).Name),

@@ -18,15 +18,17 @@ public sealed class AutoPropertyStrategy : IPropertyStrategy
         ArgumentNullException.ThrowIfNull(item);
 
         var property = FindProperty(item.GetType(), key.PropertyName);
-        if (property is not null)
-        {
-            return property.GetValue(item);
-        }
-
-        return item.Properties.ValueOr(key.PropertyName, () => new InvalidOperationException(
-            $"Cannot read property '{key}': item '{item.Id}' of type '{item.Type}' " +
-            "has neither a public CLR property nor a property bag entry."));
+        return Readers[property is not null](item, key, property);
     }
+
+    private static readonly IReadOnlyDictionary<bool, Func<IGameItem, PropertyKey, PropertyInfo?, object?>> Readers =
+        new Dictionary<bool, Func<IGameItem, PropertyKey, PropertyInfo?, object?>>
+        {
+            [true] = (item, _, property) => property!.GetValue(item),
+            [false] = (item, key, _) => item.Properties.ValueOr(key.PropertyName, () => new InvalidOperationException(
+                $"Cannot read property '{key}': item '{item.Id}' of type '{item.Type}' " +
+                "has neither a public CLR property nor a property bag entry.")),
+        };
 
     public void Write(IGameItem item, PropertyKey key, object? value)
     {
@@ -72,12 +74,17 @@ public sealed class AutoPropertyStrategy : IPropertyStrategy
         var underlying = Nullable.GetUnderlyingType(targetType) ?? targetType;
         return value switch
         {
-            null => targetType.IsValueType && Nullable.GetUnderlyingType(targetType) is null
-                ? Activator.CreateInstance(targetType)
-                : null,
+            null => Defaults[targetType.IsValueType && Nullable.GetUnderlyingType(targetType) is null](targetType),
             _ when targetType.IsInstanceOfType(value) => value,
             _ when underlying.IsEnum => Enum.Parse(underlying, value.ToString()!, ignoreCase: true),
             _ => Convert.ChangeType(value, underlying)
         };
     }
+
+    private static readonly IReadOnlyDictionary<bool, Func<Type, object?>> Defaults =
+        new Dictionary<bool, Func<Type, object?>>
+        {
+            [true] = type => Activator.CreateInstance(type),
+            [false] = _ => null,
+        };
 }

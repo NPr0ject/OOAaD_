@@ -456,7 +456,9 @@ public sealed class MatchLifecycle : IMatchEndpoint, IDisposable
         lock (_lifecycle)
         {
             var inbox = _server.Inboxes.GetValueOrDefault(matchId);
-            return inbox is null ? null : CaptureHeld(inbox);
+            GameSnapshot? snapshot = null;
+            _ = inbox is null || Flow.Once(() => snapshot = CaptureHeld(inbox));
+            return snapshot;
         }
     }
 

@@ -346,36 +346,60 @@ public sealed class GameServer
     {
         var target = _workers.GetValueOrDefault(targetWorkerId);
         var source = _placements.GetValueOrDefault(gameId, -1);
-        return (target, State, source) switch
-        {
-            (null, _, _) => HandoffStatus.UnknownWorker,
-            (_, not ServerState.Running, _) => HandoffStatus.NotRunning,
-            (_, _, -1) => HandoffStatus.NotFound,
-            (_, _, int s) when s == targetWorkerId => HandoffStatus.SameWorker,
-            _ => Relocate(gameId, targetWorkerId, target!),
-        };
+        return HandoffWorkerRefusals[target is not null]
+            ?? HandoffRunningRefusals[State == ServerState.Running]
+            ?? HandoffPlacementRefusals[source >= 0]
+            ?? HandoffSameRefusals[source == targetWorkerId]
+            ?? Relocate(gameId, targetWorkerId, target!);
     }
+
+    private static readonly IReadOnlyDictionary<bool, HandoffStatus?> HandoffWorkerRefusals =
+        new Dictionary<bool, HandoffStatus?>
+        {
+            [true] = null,
+            [false] = HandoffStatus.UnknownWorker,
+        };
+
+    private static readonly IReadOnlyDictionary<bool, HandoffStatus?> HandoffRunningRefusals =
+        new Dictionary<bool, HandoffStatus?>
+        {
+            [true] = null,
+            [false] = HandoffStatus.NotRunning,
+        };
+
+    private static readonly IReadOnlyDictionary<bool, HandoffStatus?> HandoffPlacementRefusals =
+        new Dictionary<bool, HandoffStatus?>
+        {
+            [true] = null,
+            [false] = HandoffStatus.NotFound,
+        };
+
+    private static readonly IReadOnlyDictionary<bool, HandoffStatus?> HandoffSameRefusals =
+        new Dictionary<bool, HandoffStatus?>
+        {
+            [true] = HandoffStatus.SameWorker,
+            [false] = null,
+        };
 
     private HandoffStatus Relocate(string gameId, int targetWorkerId, WorkerLoop target)
     {
+        HandoffStatus? refusal;
         lock (ExecutorGate(gameId))
         {
             // Повторная проверка под замком: игра могла быть снята или
             // уже перенесена, пока ждали завершения тика.
-            switch (_placements.GetValueOrDefault(gameId, -1))
+            var current = _placements.GetValueOrDefault(gameId, -1);
+            refusal = HandoffPlacementRefusals[current >= 0]
+                ?? HandoffSameRefusals[current == targetWorkerId];
+            _ = refusal is not null || Flow.Once(() =>
             {
-                case -1:
-                    return HandoffStatus.NotFound;
-                case int current when current == targetWorkerId:
-                    return HandoffStatus.SameWorker;
-            }
-
-            _placements[gameId] = targetWorkerId;
-            (_router as IMutableGameRouter)?.Assign(gameId, targetWorkerId);
+                _placements[gameId] = targetWorkerId;
+                (_router as IMutableGameRouter)?.Assign(gameId, targetWorkerId);
+            });
         }
 
-        target.Dispatch(gameId);
-        return HandoffStatus.Moved;
+        _ = refusal is not null || Flow.Once(() => target.Dispatch(gameId));
+        return refusal ?? HandoffStatus.Moved;
     }
 
     public GameMetricsRegistry MetricsRegistry { get; } = new();
@@ -779,26 +803,27 @@ public sealed class GameServer
 
         private void Loop()
         {
-            while (true)
+            while (!ShouldExit(out var executedAny))
             {
-                WorkerStopReason reason;
-                lock (_sync)
-                {
-                    reason = _stopReason;
-                }
-
-                // Немедленный stop, рабочий такт или проверка тихого выхода —
-                // единая булева цепочка вместо россыпи if-сторожей.
-                if (reason == WorkerStopReason.Immediate ||
-                    ProcessPending(out var executedAny) ||
-                    StopRequested())
-                {
-                    return;
-                }
-
                 // Нет выполненных команд — ждём пробуждения или таймаута.
                 _ = executedAny || SleepIdle();
             }
+        }
+
+        private bool ShouldExit(out bool executedAny)
+        {
+            WorkerStopReason reason;
+            lock (_sync)
+            {
+                reason = _stopReason;
+            }
+
+            // Немедленный stop, рабочий такт или проверка тихого выхода —
+            // единая булева цепочка вместо россыпи if-сторожей.
+            executedAny = false;
+            return reason == WorkerStopReason.Immediate ||
+                ProcessPending(out executedAny) ||
+                StopRequested();
         }
 
         /// <summary>
@@ -831,15 +856,13 @@ public sealed class GameServer
             // Игра могла быть передана другому воркеру после того, как
             // список был снят: её тикает новый владелец, не мы. Порядок обхода
             // задаёт планировщик (round-robin: ни одна игра не голодает).
-            foreach (var game in owner.Scheduler.Order(id, owner.GamesOfWorker(id)).Where(game =>
+            var games = owner.Scheduler.Order(id, owner.GamesOfWorker(id)).Where(game =>
                 owner.PlacementOf(game.Definition.Id) == id &&
-                game.World.Status == GameStatus.Running))
+                game.World.Status == GameStatus.Running).ToList();
+            var processed = 0;
+            foreach (var game in games.TakeWhile(_ => owner.State != ServerState.Stopped))
             {
-                if (owner.State == ServerState.Stopped)
-                {
-                    return true;
-                }
-
+                processed++;
                 _currentGameId = game.Definition.Id;
                 try
                 {
@@ -853,7 +876,7 @@ public sealed class GameServer
                 }
             }
 
-            return false;
+            return processed < games.Count;
         }
 
         // Мягкий stop: выходим, когда ни одна игра воркера не Running —

@@ -89,15 +89,21 @@ public static class AdminHttp
 
         // Authenticated-режим: админ-операции только для вошедших аккаунтов;
         // локальный серверный режим без аккаунтов оставляет эндпоинты открытыми.
-        if (requireAuthorization)
-        {
-            dump.RequireAuthorization();
-            restore.RequireAuthorization();
-            state.RequireAuthorization();
-            migrate.RequireAuthorization();
-            scale.RequireAuthorization();
-        }
+        AuthorizationAppliers[requireAuthorization](new[] { dump, restore, state, migrate, scale });
     }
+
+    private static readonly IReadOnlyDictionary<bool, Action<RouteHandlerBuilder[]>> AuthorizationAppliers =
+        new Dictionary<bool, Action<RouteHandlerBuilder[]>>
+        {
+            [false] = _ => { },
+            [true] = builders =>
+            {
+                foreach (var builder in builders)
+                {
+                    builder.RequireAuthorization();
+                }
+            },
+        };
 
     /// <summary>Перенос матча на другого воркера; 404/409/400 по итогу операции.</summary>
     public static IResult Migrate(string matchId, MigrateMatchRequest request, HttpContext http)

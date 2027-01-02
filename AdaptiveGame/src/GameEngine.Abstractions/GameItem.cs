@@ -47,19 +47,18 @@ public class GameItem : IMutableGameItem
     public T? GetProperty<T>(string propertyName)
     {
         var value = GetProperty(propertyName);
-        return value is null ? default : (T)value;
+        T? result = default;
+        _ = value is null || Flow.Once(() => result = (T)value);
+        return result;
     }
 
     public bool TryGetProperty<T>(string propertyName, out T? value)
     {
-        if (_properties.TryGetValue(propertyName, out var raw) && raw is T typed)
-        {
-            value = typed;
-            return true;
-        }
-
-        value = default;
-        return false;
+        T? result = default;
+        var found = _properties.TryGetValue(propertyName, out var raw) && raw is T typed &&
+            Flow.Once(() => result = typed);
+        value = result;
+        return found;
     }
 
     public void SetProperty(string propertyName, object? value)

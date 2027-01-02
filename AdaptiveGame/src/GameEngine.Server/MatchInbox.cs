@@ -194,17 +194,29 @@ internal sealed class MatchInbox
     private MatchReceipt? SubmitCore(MatchCommand command, string? accountId)
     {
         // Под Gate проверяем текущий мир до валидации DSL и резервирования ключа.
-        switch ((command, accountId))
+        var invalid = string.IsNullOrWhiteSpace(command.Key) ||
+            string.IsNullOrWhiteSpace(command.ObjectId) ||
+            string.IsNullOrWhiteSpace(command.IdempotencyKey);
+        var allowed = CanControl(accountId, command.ObjectId);
+        return SubmissionGuards[(invalid, allowed)](this, command, accountId);
+    }
+
+    private static readonly IReadOnlyDictionary<(bool Invalid, bool Allowed),
+        Func<MatchInbox, MatchCommand, string?, MatchReceipt?>> SubmissionGuards =
+        new Dictionary<(bool Invalid, bool Allowed),
+            Func<MatchInbox, MatchCommand, string?, MatchReceipt?>>
         {
-            case { } when string.IsNullOrWhiteSpace(command.Key) ||
-                string.IsNullOrWhiteSpace(command.ObjectId) ||
-                string.IsNullOrWhiteSpace(command.IdempotencyKey):
-                return new MatchReceipt(EnqueueStatus.RejectedInvalid, null);
+            [(true, true)] = (_, _, _) => InvalidCommandReceipt,
+            [(true, false)] = (_, _, _) => InvalidCommandReceipt,
+            [(false, false)] = (_, _, _) => null,
+            [(false, true)] = (inbox, command, accountId) => inbox.SubmitValidated(command, accountId),
+        };
 
-            case { } when !CanControl(accountId, command.ObjectId):
-                return null;
-        }
+    private static readonly MatchReceipt InvalidCommandReceipt =
+        new(EnqueueStatus.RejectedInvalid, null);
 
+    private MatchReceipt? SubmitValidated(MatchCommand command, string? accountId)
+    {
         // Копия аргументов: валидация DSL не должна видеть чужой словарь.
         var arguments = command.Arguments?.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal)
             ?? new Dictionary<string, object?>(StringComparer.Ordinal);

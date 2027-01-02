@@ -35,13 +35,16 @@ public class GameItemAdapterProxy : DispatchProxy
         var method = targetMethod ?? throw new ArgumentNullException(nameof(targetMethod));
         var arguments = args ?? EmptyArguments;
 
-        return AdapterPropertyDispatcher.IsPropertyAccessor(method, out var propertyName)
-            ? _properties.Invoke(
-                method,
-                propertyName,
-                _contractType,
-                _item,
-                arguments)
-            : _methods.Invoke(_item, _contractType, method, arguments);
+        var isProperty = AdapterPropertyDispatcher.IsPropertyAccessor(method, out var propertyName);
+        return Invokers[isProperty](this, method, propertyName, arguments);
     }
+
+    private static readonly IReadOnlyDictionary<bool, Func<GameItemAdapterProxy, MethodInfo, string, object?[], object?>> Invokers =
+        new Dictionary<bool, Func<GameItemAdapterProxy, MethodInfo, string, object?[], object?>>
+        {
+            [true] = (proxy, method, propertyName, arguments) =>
+                proxy._properties.Invoke(method, propertyName, proxy._contractType, proxy._item, arguments),
+            [false] = (proxy, method, _, arguments) =>
+                proxy._methods.Invoke(proxy._item, proxy._contractType, method, arguments),
+        };
 }
