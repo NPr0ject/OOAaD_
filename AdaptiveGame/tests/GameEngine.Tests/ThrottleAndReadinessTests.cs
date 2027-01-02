@@ -61,6 +61,27 @@ public sealed class ThrottleAndReadinessTests
     }
 
     [Fact]
+    public void TokenBucket_evicts_least_recent_key_and_expires_idle_keys_by_ttl()
+    {
+        var limiter = new TokenBucketThrottle(
+            capacity: 1, refillRate: 0.001, maxEntries: 2, entryTtlSeconds: 1);
+        Assert.True(limiter.TryAcquire("a", out _));
+        Assert.False(limiter.TryAcquire("a", out _));
+        Assert.True(limiter.TryAcquire("b", out _));
+        Assert.True(limiter.TryAcquire("c", out _));
+        // "a" вытеснен LRU-политикой и получает свежую корзину.
+        Assert.True(limiter.TryAcquire("a", out _));
+
+        Thread.Sleep(1100);
+        foreach (var key in Enumerable.Range(0, 64).Select(index => $"sweep-{index}"))
+        {
+            _ = limiter.TryAcquire(key, out _);
+        }
+
+        Assert.True(limiter.TryAcquire("a", out _));
+    }
+
+    [Fact]
     public async Task Health_is_always_ok_even_without_services()
     {
         await using var app = BuildOperations();

@@ -16,9 +16,10 @@ public static class ArenaPolicies
         int Count(string name)
         {
             var value = type.Properties.SingleOrDefault(p => p.Name == name)?.DefaultValue;
-            return value is double number && number >= 0 && number <= int.MaxValue && number == Math.Truncate(number)
-                ? (int)number
-                : throw new ArgumentException($"Property '{name}' must be a non-negative integer.");
+            Require.That(
+                value is double number && number >= 0 && number <= int.MaxValue && number == Math.Truncate(number),
+                () => new ArgumentException($"Property '{name}' must be a non-negative integer."));
+            return (int)(double)value!;
         }
 
         var reload = Count("ReloadTicks");

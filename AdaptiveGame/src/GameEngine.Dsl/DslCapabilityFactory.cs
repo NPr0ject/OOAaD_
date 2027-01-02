@@ -48,17 +48,36 @@ internal sealed class DslCapabilityFactory : ICapabilityParameterDeclaration, IC
         IReadOnlyDictionary<string, object?> arguments,
         DslParameter parameter)
     {
-        return arguments.TryGetValue(parameter.Name, out var value)
-            ? TypeProblem(value, parameter)
-            : parameter.DefaultValue is null ? $"Missing argument '{parameter.Name}'." : null;
+        var present = arguments.TryGetValue(parameter.Name, out var value);
+        return ArgumentPresence[present](value, parameter);
     }
 
-    private static string? TypeProblem(object? value, DslParameter parameter)
-    {
-        return ArgumentChecks.TryGetValue(parameter.TypeName, out var check) && check(value)
-            ? null
-            : $"Expected {parameter.TypeName} for '{parameter.Name}'.";
-    }
+    private static readonly IReadOnlyDictionary<bool, Func<object?, DslParameter, string?>> ArgumentPresence =
+        new Dictionary<bool, Func<object?, DslParameter, string?>>
+        {
+            [true] = TypeProblem,
+            [false] = MissingArgumentProblem,
+        };
+
+    private static string? MissingArgumentProblem(object? _, DslParameter parameter) =>
+        DefaultRequirements[parameter.DefaultValue is null](parameter);
+
+    private static readonly IReadOnlyDictionary<bool, Func<DslParameter, string?>> DefaultRequirements =
+        new Dictionary<bool, Func<DslParameter, string?>>
+        {
+            [true] = parameter => $"Missing argument '{parameter.Name}'.",
+            [false] = _ => null,
+        };
+
+    private static string? TypeProblem(object? value, DslParameter parameter) =>
+        TypeCheckResults[ArgumentChecks.TryGetValue(parameter.TypeName, out var check) && check(value)](parameter);
+
+    private static readonly IReadOnlyDictionary<bool, Func<DslParameter, string?>> TypeCheckResults =
+        new Dictionary<bool, Func<DslParameter, string?>>
+        {
+            [true] = _ => null,
+            [false] = parameter => $"Expected {parameter.TypeName} for '{parameter.Name}'.",
+        };
 
     // Таблица проверок типов аргументов по имени типа DSL.
     private static readonly IReadOnlyDictionary<string, Func<object?, bool>> ArgumentChecks =

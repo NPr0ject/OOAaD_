@@ -6,8 +6,12 @@ using Microsoft.AspNetCore.Http;
 
 namespace GameEngine.Http;
 
-/// <summary>Настройки дросселирования: ёмкость корзины и скорость пополнения.</summary>
-public sealed record ThrottleOptions(int Capacity = 30, double RefillRate = 5);
+/// <summary>Настройки дросселирования: ёмкость корзины, скорость пополнения, лимит записей и TTL.</summary>
+public sealed record ThrottleOptions(
+    int Capacity = 30,
+    double RefillRate = 5,
+    int MaxEntries = 10000,
+    int EntryTtlSeconds = 3600);
 
 /// <summary>Дроссель запросов: ключу соответствует своя корзина.</summary>
 public interface IRequestThrottle
@@ -30,25 +34,34 @@ public sealed class TokenBucketThrottle : IRequestThrottle
     {
         public double Tokens = tokens;
         public long Timestamp = Environment.TickCount64;
+        public long LastUsed = Environment.TickCount64;
     }
 
     private const int SweepInterval = 64;
 
-    /// <summary>Простой ключа, после которого корзина считается мусором (10 минут).</summary>
-    private const long IdleMilliseconds = 10 * 60 * 1000;
-
     private readonly ConcurrentDictionary<string, Bucket> _buckets = new(StringComparer.Ordinal);
     private readonly int _capacity;
     private readonly double _refillRate;
+    private readonly int _maxEntries;
+    private readonly long _ttlMilliseconds;
     private long _attempts;
+    private long _sequence;
 
-    public TokenBucketThrottle(int capacity, double refillRate)
+    public TokenBucketThrottle(
+        int capacity,
+        double refillRate,
+        int maxEntries = 10000,
+        int entryTtlSeconds = 3600)
     {
         Require.That(capacity > 0, () => new ArgumentOutOfRangeException(nameof(capacity)));
         Require.That(double.IsFinite(refillRate) && refillRate > 0,
             () => new ArgumentOutOfRangeException(nameof(refillRate)));
+        Require.That(maxEntries > 0, () => new ArgumentOutOfRangeException(nameof(maxEntries)));
+        Require.That(entryTtlSeconds > 0, () => new ArgumentOutOfRangeException(nameof(entryTtlSeconds)));
         _capacity = capacity;
         _refillRate = refillRate;
+        _maxEntries = maxEntries;
+        _ttlMilliseconds = entryTtlSeconds * 1000L;
     }
 
     public bool TryAcquire(string key, out double retryAfterSeconds)
@@ -56,6 +69,8 @@ public sealed class TokenBucketThrottle : IRequestThrottle
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
         _ = Interlocked.Increment(ref _attempts) % SweepInterval == 0 && Flow.Once(Sweep);
         var bucket = _buckets.GetOrAdd(key, _ => new Bucket(_capacity));
+        Volatile.Write(ref bucket.LastUsed, Interlocked.Increment(ref _sequence));
+        _ = _buckets.Count <= _maxEntries || Flow.Once(EvictLeastRecent);
         lock (bucket)
         {
             var elapsed = (Environment.TickCount64 - bucket.Timestamp) / 1000.0;
@@ -79,9 +94,23 @@ public sealed class TokenBucketThrottle : IRequestThrottle
             lock (pair.Value)
             {
                 // Удаляем только если корзину не подменили свежей за время проверки.
-                _ = now - pair.Value.Timestamp < IdleMilliseconds ||
+                _ = now - pair.Value.Timestamp < _ttlMilliseconds ||
                     _buckets.TryRemove(new KeyValuePair<string, Bucket>(pair.Key, pair.Value));
             }
+        }
+    }
+
+    /// <summary>LRU-вытеснение: при переполнении таблицы удаляется самая старая запись.</summary>
+    private void EvictLeastRecent()
+    {
+        while (_buckets.Count > _maxEntries)
+        {
+            var oldest = _buckets
+                .OrderBy(pair => Volatile.Read(ref pair.Value.LastUsed))
+                .Select(pair => new KeyValuePair<string, Bucket>(pair.Key, pair.Value))
+                .FirstOrDefault();
+            _ = oldest.Key is null ||
+                _buckets.TryRemove(oldest);
         }
     }
 }

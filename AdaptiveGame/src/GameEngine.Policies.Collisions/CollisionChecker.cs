@@ -1,3 +1,5 @@
+using GameEngine.Abstractions;
+
 namespace GameEngine.Policies.Collisions;
 
 /// <summary>
@@ -54,9 +56,9 @@ public static class CollisionChecker
                    rayParameter >= 0 &&
                    edgeParameter >= 0 &&
                    edgeParameter <= 1;
-        intersection = hits
-            ? ray.StartPoint + (rayParameter * ray.Direction)
-            : new GeometryPoint(0, 0);
+        var point = new GeometryPoint(0, 0);
+        _ = hits && Flow.Once(() => point = ray.StartPoint + (rayParameter * ray.Direction));
+        intersection = point;
         return hits;
     }
 }

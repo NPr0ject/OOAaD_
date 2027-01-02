@@ -53,7 +53,9 @@ public enum EnqueueStatus
     RejectedQueueFull = 1,
     RejectedDuplicate = 2,
     RejectedInvalid = 3,
-    RejectedNotRunning = 4
+    RejectedNotRunning = 4,
+    RejectedMigrating = 5,
+    RejectedMaintenance = 6
 }
 
 public sealed record EnqueueResult(EnqueueStatus Status, CommandEnvelope? Envelope = null, string? Reason = null)

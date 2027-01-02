@@ -195,8 +195,16 @@ public static class GameIoC
         FindRegistration(string key)
     {
         var current = FindKnownScope(App.Ioc.Resolve<object>("IoC.Scope.Current"));
-        return current is not null ? SearchChain(current, key) : (null, false);
+        return ScopeSearches[current is not null](current, key);
     }
+
+    private static readonly IReadOnlyDictionary<bool,
+        Func<IScope?, string, (Func<object[], object>? Factory, bool ScopeChainIsKnown)>> ScopeSearches =
+        new Dictionary<bool, Func<IScope?, string, (Func<object[], object>? Factory, bool ScopeChainIsKnown)>>
+        {
+            [true] = (scope, key) => SearchChain(scope!, key),
+            [false] = (_, _) => (null, false),
+        };
 
     private static (Func<object[], object>? Factory, bool ScopeChainIsKnown)
         SearchChain(IScope current, string key)

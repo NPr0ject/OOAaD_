@@ -24,9 +24,15 @@ public sealed class GameItemPropertyAccessor : IGameItemPropertyAccessor
     }
 
     public object? Read(IGameItem item, PropertyKey key) =>
-        _registry.TryResolveReader(key, out var strategy)
-            ? strategy.Read(item, key)
-            : _autoReader.Read(item, key);
+        Readers[_registry.TryResolveReader(key, out var strategy)](strategy, _autoReader, item, key);
+
+    private static readonly IReadOnlyDictionary<bool,
+        Func<IReadPropertyStrategy?, IReadPropertyStrategy, IGameItem, PropertyKey, object?>> Readers =
+        new Dictionary<bool, Func<IReadPropertyStrategy?, IReadPropertyStrategy, IGameItem, PropertyKey, object?>>
+        {
+            [true] = (strategy, _, item, key) => strategy!.Read(item, key),
+            [false] = (_, auto, item, key) => auto.Read(item, key),
+        };
 
     public void Write(IGameItem item, PropertyKey key, object? value)
     {

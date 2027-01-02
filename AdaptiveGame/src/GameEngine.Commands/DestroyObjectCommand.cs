@@ -105,12 +105,17 @@ public sealed class EndGameCommand : ICommand
         _state.WinnerTeam = _winnerTeam;
         _events.Publish(new GameEvent(
             "GameFinished",
-            _winnerTeam is null
-                ? "Game finished without a winner."
-                : $"Game finished. Winner: '{_winnerTeam}'.",
+            FinishMessages[_winnerTeam is null](_winnerTeam),
             new Dictionary<string, object?>
             {
                 ["winner"] = _winnerTeam
             }));
     }
+
+    private static readonly IReadOnlyDictionary<bool, Func<string?, string>> FinishMessages =
+        new Dictionary<bool, Func<string?, string>>
+        {
+            [true] = _ => "Game finished without a winner.",
+            [false] = winner => $"Game finished. Winner: '{winner}'.",
+        };
 }

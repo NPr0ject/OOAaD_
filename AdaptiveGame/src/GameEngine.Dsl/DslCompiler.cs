@@ -430,11 +430,12 @@ public sealed class DslCompiler
         return new Angle((int)numerator.GetValueOrDefault(), (int)denominator.GetValueOrDefault());
     }
 
-    private static double ToConstantNumber(object? value) =>
-        value is double number
-            ? number
-            : throw new DslValidationException(
-                "Default property value must be a constant number.");
+    private static double ToConstantNumber(object? value)
+    {
+        Require.That(value is double, () => new DslValidationException(
+            "Default property value must be a constant number."));
+        return (double)value!;
+    }
 
     private static bool IsScalarType(string typeName) =>
         typeName is "Number" or "Boolean" or "String" or "Vector2";

@@ -20,18 +20,21 @@ public static class GameScopes
         get
         {
             var raw = GameIoC.Resolve<object>("IoC.Scope.Current");
-            return raw switch
-            {
-                // ThreadLocal преподавателя пуст на новом потоке и возвращает его
-                // внутренний root. Для этого потока явно ставим наш Scope-адаптер.
-                _ when GameIoC.FindKnownScope(raw) is { } known => known,
-                _ when ReferenceEquals(raw, GameIoC.InternalRoot) => CurrentFromInternalRoot(),
-                _ => throw new InvalidOperationException(
-                    $"Current IoC scope has unexpected type '{raw.GetType().FullName}'. " +
-                    "Use GameScopes.CurrentSet/New to create scopes.")
-            };
+            return GameIoC.FindKnownScope(raw)
+                ?? InternalRootScopes[ReferenceEquals(raw, GameIoC.InternalRoot)](raw);
         }
     }
+
+    private static readonly IReadOnlyDictionary<bool, Func<object, IScope>> InternalRootScopes =
+        new Dictionary<bool, Func<object, IScope>>
+        {
+            // ThreadLocal преподавателя пуст на новом потоке и возвращает его
+            // внутренний root. Для этого потока явно ставим наш Scope-адаптер.
+            [true] = _ => CurrentFromInternalRoot(),
+            [false] = raw => throw new InvalidOperationException(
+                $"Current IoC scope has unexpected type '{raw.GetType().FullName}'. " +
+                "Use GameScopes.CurrentSet/New to create scopes."),
+        };
 
     private static IScope CurrentFromInternalRoot()
     {

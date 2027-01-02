@@ -1,8 +1,8 @@
 # Карта соответствия заданиям лабораторных (задачи 1–20 + выстрел + коллизии)
 
 Два слоя кода:
-* `GameServer/` (+ `GameServer.Tests/`, 80 тестов) — **лабораторные прошлого семестра**: реализации задач 1–20 ТЗ №1, №2, №3;
-* `AdaptiveGame/` (+ 236 тестов) — адаптивный движок по новому ТЗ.
+* `GameServer/` (+ `GameServer.Tests/`, 84 теста) — **лабораторные прошлого семестра**: реализации задач 1–20 ТЗ №1, №2, №3;
+* `AdaptiveGame/` (+ 396 тестов) — адаптивный движок по новому ТЗ.
 
 ## ТЗ №1: задачи 1–20
 
@@ -30,7 +30,7 @@
 | 19 | `Actions.Start` (order → StartActionCommand) | ✅ | `RegisterIoCDependencyActionsStart` + `StartActionCommand` (ставит CommandInjectable в очередь) + тест |
 | 20 | `Actions.Stop` — остановка за константное время | ✅ | `RegisterIoCDependencyActionsStop` + `StopActionCommand` (Inject(EmptyCommand) — O(1)) + тест |
 
-Все 80 тестов `GameServer.Tests` зелёные: `dotnet test GameServer.Tests` → 80 passed.
+Все 84 теста `GameServer.Tests` зелёные: `dotnet test GameServer.Tests` → 84 passed.
 
 ## ТЗ №2: выстрел, репозиторий, игра, авторизация
 
@@ -78,3 +78,6 @@
 * `AdaptiveGame/src/GameEngine.Abstractions/AngleOperations.cs` — расширения
   `Math.Cos(Angle)`/`Math.Sin(Angle)` без явного приведения к double.
 * Тесты: `CollisionDataFileTests`, `AngleOperationsTests`.
+
+
+

@@ -47,6 +47,7 @@ public static class ArenaPage
         .log .t { color: #5b6c8f; }
         .ok { color: #3dd68c; } .err { color: #ef5f6b; }
         #banner { position: absolute; left: 0; right: 0; top: 40%; text-align: center; font-size: 30px; font-weight: 700; color: #fbbf24; text-shadow: 0 0 24px #fbbf2488; pointer-events: none; }
+        .hint { color: #93a4c6; font-size: 11px; line-height: 1.45; margin: 0 0 9px; }
         """;
 
     private const string Script = """
@@ -94,6 +95,11 @@ public static class ArenaPage
             '<div><span class="t">[' + l.type + ']</span> ' + (l.ok === false ? '<span class="err">' : '') +
             l.message.replace(/</g, '&lt;') + (l.ok === false ? '</span>' : '') + '</div>').join('');
         };
+        const eventNames = {
+          ProjectileSpawned: 'выстрел', AmmoSpent: 'патрон', DamageTaken: 'урон', ObjectDestroyed: 'объект уничтожен',
+          CollisionDetected: 'столкновение', GameFinished: 'матч завершён', ActionRejected: 'действие отклонено',
+          ObjectCreated: 'объект создан', GameStarted: 'матч начат', RuleFailed: 'правило нарушено'
+        };
         const explode = (x, y, color, count, power) => {
           // Частицы не бесконечны: при длинных боях старые вытесняются новыми.
           const room = Math.max(0, 320 - state.particles.length);
@@ -108,7 +114,7 @@ public static class ArenaPage
           for (const e of feed.events || []) {
             // Тиковый шум (каждый тик и каждый шаг дрейфа) не тащим в журнал:
             // счётчик тиков и так видно в плашках состояния.
-            if (e.type !== 'TickCompleted' && e.type !== 'ObjectMoved') { logLine(e.type, e.message, true); }
+            if (e.type !== 'TickCompleted' && e.type !== 'ObjectMoved') { logLine(eventNames[e.type] || e.type, e.message, !/Rejected|Failed|Denied/.test(e.type)); }
             const at = (id) => state.lastPos[id] || null;
             const posOf = (id) => {
               const p = at(id);
@@ -192,6 +198,18 @@ public static class ArenaPage
               '<pre>' + (props || '—') + '</pre>' + cmdRow + '</div>';
           }).join('');
           $('units').innerHTML = cards || '<div class="t">— нет живых объектов —</div>';
+          syncDefaults();
+        };
+        const syncDefaults = () => {
+          const live = (state.objects || []).filter(o => !o.destroyed && (o.commands || []).length);
+          const key = $('cmdKey').value.trim();
+          const id = $('cmdId').value.trim();
+          const valid = live.some(o => o.id === id && (o.commands || []).includes(key));
+          if (!valid) {
+            const first = live[0];
+            $('cmdKey').value = first ? first.commands[0] : '';
+            $('cmdId').value = first ? first.id : '';
+          }
         };
         const resize = () => {
           const dpr = window.devicePixelRatio || 1;
@@ -373,7 +391,7 @@ public static class ArenaPage
           });
           $('play').onclick = async () => {
             if (state.status === 'Paused') { await post('/api/resume'); }
-            await post('/api/auto-tick', { intervalMs: 200 });
+            await post('/api/auto-tick', { intervalMs: 250 });
             poll();
           };
           $('pause').onclick = async () => {
@@ -409,6 +427,7 @@ public static class ArenaPage
                         <span class="pill">очередь: <b id="stQueue">0</b></span>
                         <span class="pill">авто-тик: <b id="stAuto">off</b></span>
                       </div>
+                      <div class="hint">«Играть» запускает автотик: каждый тик двигает объекты, тратит топливо и применяет команды. Обезвредьте соперника (HP = 0) — команда победит.</div>
                       <div class="row">
                         <button class="primary" id="play">▶ Играть</button>
                         <button id="pause">⏸ Пауза</button>

@@ -93,10 +93,13 @@ public sealed class InertiaRule : IGameRule
         ?? throw new InvalidOperationException($"Object '{item.Id}' does not support property writes.");
 
     /// <summary>Позиция объекта: свойство обязано быть вектором.</summary>
-    internal static Vector2 Position(IMutableGameItem item) =>
-        item.GetProperty("Position") is Vector2 point
-            ? point
-            : throw new InvalidOperationException($"Object '{item.Id}' has no Vector2 'Position'.");
+    internal static Vector2 Position(IMutableGameItem item)
+    {
+        var value = item.GetProperty("Position");
+        Require.That(value is Vector2, () => new InvalidOperationException(
+            $"Object '{item.Id}' has no Vector2 'Position'."));
+        return (Vector2)value!;
+    }
 }
 
 /// <summary>
@@ -136,6 +139,7 @@ public sealed class ProjectileImpactRule : IGameRule
         var source = projectile.Properties.GetValueOrDefault(SourceProperty);
         var target = context.Objects.Alive()
             .Where(item => !OwnSide(item, projectile.Id, source))
+            .Where(item => !item.Properties.ContainsKey(SourceProperty))
             .OrderBy(item => item.Id, StringComparer.Ordinal)
             .FirstOrDefault(item => CloseTo(item, projectile));
 

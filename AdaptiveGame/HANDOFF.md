@@ -9,9 +9,9 @@ DSL-файлом и policy-библиотеками, а не переписыв�
 
 ## Что реализовано
 
-* solution `GameEngine.sln` и 15 проектов: 12 в `src/` (`Abstractions`, `IoC`,
-  `Adapters`, `Commands`, `Policies.SpaceArena`, `Dsl`, `Runtime`, `Hosting`,
-  `Serialization`, `Demo`, `Http`, `Analyzers`) и 3 в `tests/` (`GameEngine.Tests`,
+* solution `GameEngine.sln` и 17 проектов: 14 в `src/` (`Abstractions`, `IoC`,
+  `Adapters`, `Commands`, `Policies.SpaceArena`, `Policies.Collisions`, `Dsl`, `Runtime`, `Hosting`,
+  `Serialization`, `Server`, `Demo`, `Http`, `Analyzers`) и 3 в `tests/` (`GameEngine.Tests`,
   `GameEngine.ArchTests`, `GameEngine.Analyzers.Tests`);
 * `GameEngine.Abstractions`: `ICommand`, `IGameItem`/`IMutableGameItem`,
   `GameItem`, `GameWorld`, `IScope` и порт `IRawScope`, `IAdapterFactory`,
@@ -76,14 +76,14 @@ DSL-файлом и policy-библиотеками, а не переписыв�
 
 ## Проверки
 
-Выполнено 2026-11-29:
+Выполнено 2026-12-31:
 
 ```powershell
 dotnet build AdaptiveGame\GameEngine.sln
 # 0 warnings, 0 errors
 
 dotnet test AdaptiveGame\tests\GameEngine.Tests\GameEngine.Tests.csproj --no-build
-# 122 пройдено, 0 пропущено
+# 340 пройдено, 0 пропущено
 
 dotnet test AdaptiveGame\tests\GameEngine.ArchTests\GameEngine.ArchTests.csproj --no-build
 # 29 пройдено, 0 пропущено
@@ -95,7 +95,7 @@ dotnet run --project AdaptiveGame\src\GameEngine.Demo\GameEngine.Demo.csproj --n
 # demo показывает разные Movement для ship и tank в разных scope
 ```
 
-Итого 178 тестов. Полный прогон, включая demo по всем `games/*.game` и HTTP
+Итого 396 тестов. Полный прогон, включая demo по всем `games/*.game` и HTTP
 smoke, выполняет `AdaptiveGame\tools\verify.ps1`.
 
 ## Известные ограничения и риски
@@ -133,3 +133,6 @@ HTTP:
 ```powershell
 dotnet run --project AdaptiveGame\src\GameEngine.Http\GameEngine.Http.csproj -- --file C:\stud\5 sem\OOAIP\AdaptiveGame\games\starships.game --urls http://127.0.0.1:5099
 ```
+
+
+

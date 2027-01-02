@@ -52,12 +52,12 @@ public sealed class ShipVelocityStrategy : ReadOnlyPropertyStrategy
         return new Vector2(Math.Cos(radians) * speed, Math.Sin(radians) * speed);
     }
 
-    private static Angle AsAngle(IGameItem item, object? value) => value switch
+    private static Angle AsAngle(IGameItem item, object? value)
     {
-        Angle angle => angle,
-        _ => throw new InvalidOperationException(
-            $"Property 'Angle' of '{item.Id}' must be an Angle, got '{value?.GetType().FullName ?? "null"}'.")
-    };
+        Require.That(value is Angle, () => new InvalidOperationException(
+            $"Property 'Angle' of '{item.Id}' must be an Angle, got '{value?.GetType().FullName ?? "null"}'."));
+        return (Angle)value!;
+    }
 }
 
 /// <summary>
@@ -73,12 +73,10 @@ public sealed class TankVelocityStrategy : ReadOnlyPropertyStrategy
         var trackSpeed = Convert.ToDouble(
             auto.Read(item, PropertyKey.For(item.GetType(), "TrackSpeed")),
             CultureInfo.InvariantCulture);
-        var direction = auto.Read(item, PropertyKey.For(item.GetType(), "Direction")) switch
-        {
-            Vector2 vector => vector,
-            _ => throw new InvalidOperationException(
-                $"Property 'Direction' of '{item.Id}' must be a Vector2.")
-        };
+        var rawDirection = auto.Read(item, PropertyKey.For(item.GetType(), "Direction"));
+        Require.That(rawDirection is Vector2, () => new InvalidOperationException(
+            $"Property 'Direction' of '{item.Id}' must be a Vector2."));
+        var direction = (Vector2)rawDirection!;
 
         return direction * trackSpeed;
     }

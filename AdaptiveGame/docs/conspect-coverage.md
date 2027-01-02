@@ -71,7 +71,7 @@
 | Thread Local | `ThreadLocal<Scope>` | `GameScopes` поверх ThreadLocal преподавателя + карта `threadId → scopeId` для диагностики |
 | Передача сообщений: ключ потока, команда, ID пользователя | `CommandEnvelope` | `CommandEnvelope(Sequence, ScopeId, CommandKey, Arguments, IdempotencyKey)` |
 | Демаршалирование | `JsonCommandArgumentParser` | `GameHttpRuntime.FromArguments` + canonical JSON |
-| Планировщик | `GameTickService` | Тик сессии: dequeue → resolve → execute → rules → tick++ |
+| Планировщик | `GameTickService` | `RoundRobinScheduler` обходит игры воркера; авто-тик матча ставит маркер-команду в очередь |
 | «Реализовать softStop сервера» | — | `GameSession.RequestSoftStop` + `GameHost.SoftStop` + HTTP `POST /api/soft-stop` |
 
 ## Стр. 43–52. Очереди, планировщик, скопы
@@ -79,17 +79,17 @@
 | Тема | Реализация |
 |---|---|
 | Scope — набор зависимостей; объекты в словаре scope | `Scope` (словарь регистраций) + `Game.Objects`; у игры свой scope и очередь |
-| Коллизии: команда, смещающая игровой тик | `TickCommand` ставится после каждой команды (`GameSession.Tick`) |
-| Универсальная команда проверки прав (в макрокоманды) | `GameEngine.Policies.SpaceArena.CheckAccessCommand` + `IUserAccessValidator` |
+| Коллизии: команда, смещающая игровой тик | `TickCommand` ставится после каждой команды (`GameSession.Tick`); `CollisionCheckRule` из policy-библиотеки проверяет контакт и свип-пересечение через `CollisionChecker` |
+| Универсальная команда проверки прав (в макрокоманды) | `GameEngine.Policies.SpaceArena.CheckAccessCommand` + `IUserAccessValidator`; доступ к матчам проверяется в `MatchInbox`/account-фильтре |
 | ExceptionHandler (последняя страница конспекта) | `IExceptionHandler`/`FailedCommandView` в Abstractions + `ExceptionHandler` в Commands: стратегия по типу исключения (`RetryStrategy`/`LogAndDropStrategy`/`EscalateStrategy`), выбор наиболее конкретного типа по иерархии наследования, cap повторов; подключается `GameBuilder.WithExceptionHandler`, применяется в `GameSession.Tick` (reject проходит мимо обработчика) |
 | «Изменение velocity?» (последняя страница конспекта) | `StartMovementCommand`/`ChangeVelocityCommand`/`EndMovementCommand` + контракт `IVelocityControlledObject`: движение как жизненный цикл скорости, композиция в macro |
 | Создать объект: пустой → Init → положение → до запуска | `CreateObjectCommand`/`SpawnObjectCommand` в `InitializeGameCommand` до `StartGameCommand` |
 | Partial Class | Не используется: регистрация стратегии — assembly-атрибут, а не расширение класса |
 | Thread-Safe Queue, head/tail, 0 < count < n | `CommandQueue` (lock + Queue) с ограничением `MaxSize` и отказом при переполнении |
-| Producer–Consumer, защита от простоя/перегруза | `MaxQueueSize` на игру; `Run(maxTicks)` — дожим очереди; N игр параллельно (тест) |
-| Резервирование/Proxy, таблица gameId → поток | `GameScopes.ThreadScopeMap` + `GameMetricsRegistry` (активные игры) |
-| Синхронизация/эксперимент с пропускной способностью | `GameMetrics.TicksPerSecond`, нагрузочный тест параллельных игр |
-| Остановка/восстановление, снимок, перенос игры | `GameHost` (Pause/Snapshot/Stop/Start/Resume) + cold/hot миграция |
+| Producer–Consumer, защита от простоя/перегруза | `MaxQueueSize` на игру; `Run(maxTicks)` — дожим очереди; N игр параллельно (тест); авто-тик в серверном режиме через `/simulation/start|stop` |
+| Резервирование/Proxy, таблица gameId → поток | `HashGameRouter` (устойчивый FNV-1a + явные закрепления), `GameServer.Handoff`, админ-эндпоинты `POST /api/admin/matches/{id}/migrate` и `/api/admin/workers/scale`; `GameScopes.ThreadScopeMap` и `GameMetricsRegistry` |
+| Синхронизация/эксперимент с пропускной способностью | `GameMetrics.TicksPerSecond`, нагрузочный тест параллельных игр и `HandoffThroughputTests` |
+| Остановка/восстановление, снимок, перенос игры | `GameHost` (Pause/Snapshot/Stop/Start/Resume) + cold/hot миграция; HTTP `/api/matches`, `/api/matches/{id}`, `/events`, `/tick` |
 | Регистрация текущего скопа, `ThreadLocal<Scope>` | `Scopes.Current`/`Scopes.CurrentSet` (`GameScopes`) |
 
 ## Стр. 53–62. Скопы, полиморфизм и классификация языков
@@ -109,7 +109,7 @@
 | Тема | Конспект | Реализация |
 |---|---|---|
 | GoF-каталог | — | Используются: Command (`ICommand`), Adapter, Builder (`GameBuilder`), Singleton-как-объект-scope, Factory, Proxy, Composite (`MacroCommand`), Decorator (`WorldTransactionCommand`) |
-| Builder: IsHighTriangle через MatrixReader | — | `GameBuilder` собирает `InitializeGameCommand`; чтение с накоплением — `ObjectTypeBuilder` |
+| Builder: IsHighTriangle через MatrixReader | — | `GameBuilder` собирает `InitializeGameCommand`; чтение с накоплением — `ObjectTypeBuilder` (fluent-аналог Builder, не буквальный `MatrixReader`) |
 | ComplexMatrixReader/MacroMatrixBuilder | `ComplexMatrixReader` | Композиция шагов инициализации + macro-композиции действий |
 | StringBuilder как Builder, ORM | — | `CanonicalJson` — каноническая сборка JSON для idempotency key |
 | «Каждый метод интерфейса заменить на команду» (SOLID/OCP) | — | Ядро: команды вместо fat-интерфейсов; ISP-разбиение `IGameWorld` на 5 узких портов |
@@ -137,3 +137,27 @@
   `Move`/`Shoot`/`Turn`; `SpecMacroCommand` — состав из конфигурации scope;
 * **Adapter** — генерация по интерфейсу (`DispatchProxy`), ключи
   `ПолноеИмяКонтракта.Свойство`, авто- и пользовательские стратегии.
+
+## Серверный контур и защита запросов
+
+* `ApiGuard` (`GameEngine.Http`): единый JSON ошибок (`400/413/500/503`), лимит
+  размера тела (1 МБ, restore — 16 МБ), ограничение параллельных запросов и
+  `Retry-After` для временных отказов; token bucket подключён к `POST .../commands`.
+* Серверный режим поддерживает `GET /api/matches`, `GET /api/matches/{id}`,
+  `GET /api/matches/{id}/events`, `POST /api/matches/{id}/tick`,
+  `POST /api/matches/{id}/simulation/start|stop`; админ-контур — `state` с
+  воркерами, `scale` и `migrate` с журналом переносов.
+* Маршрутизация воркеров устойчива между процессами (FNV-1a), явные закрепления
+  обновляются при `Handoff`, `ScaleWorkers` корректно меняет пул и переносит игры.
+* У каждого воркера ограниченная очередь с `Reject/Wait`, таймаутом постановки,
+  счётчиками и пиком глубины; при переполнении команда отклоняется до изменения
+  состояния матча.
+* Миграция матча замораживает приём команд (503), ставит барьер после уже
+  принятых команд и ведёт журнал переносов; dump/restore работают в окне
+  обслуживания (503 для команд).
+* `ApiGuard` читает тело с таймаутом (408), ограничивает размер и параллелизм;
+  token bucket поддерживает TTL и LRU-вытеснение.
+* В серверном режиме отдаются визуальные страницы: `/` и `/arena` — выбор
+  матча, canvas-арена с объектами DSL, командами, лентой событий, автотиком и
+  перезапуском; `/admin` — воркеры, очереди, матчи, журнал переносов,
+  масштабирование и dump/restore. Страницы generic: не знают конкретной игры.

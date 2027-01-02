@@ -1,8 +1,10 @@
 using System.Net;
 using GameEngine.Abstractions;
 using GameEngine.Adapters;
+using GameEngine.Commands;
 using GameEngine.Dsl;
 using GameEngine.Hosting;
+using GameEngine.Policies.Collisions;
 using GameEngine.Policies.SpaceArena;
 using GameEngine.Runtime;
 using GameEngine.Server;
@@ -28,9 +30,44 @@ public static class MatchHttp
     public static WebApplication Build(string[] args)
     {
         var app = CreateBuilder(args).Build();
+        // Защита HTTP-слоя и дроссель команд: единый JSON ошибок, лимит тела,
+        // ограничение параллельных запросов и per-player token bucket.
+        app.UseApiGuard();
+        app.UseRequestThrottle(CommandRateKey, new TokenBucketThrottle(120, 60,
+            maxEntries: 10000, entryTtlSeconds: 3600));
+        MapServerUi(app);
         MapMatches(app, requireAccount: false);
         return app;
     }
+
+    /// <summary>Серверные страницы: арена матчей и панель наблюдаемости.</summary>
+    private static void MapServerUi(WebApplication app)
+    {
+        app.MapGet("/", () => Results.Text(ServerPortalPage.HtmlPortal, "text/html; charset=utf-8"));
+        app.MapGet("/arena", () => Results.Text(ServerPortalPage.HtmlPortal, "text/html; charset=utf-8"));
+        app.MapGet("/admin", () => Results.Text(ServerAdminPage.HtmlAdmin, "text/html; charset=utf-8"));
+        app.MapGet("/admin.html", () => Results.Text(ServerAdminPage.HtmlAdmin, "text/html; charset=utf-8"));
+        app.MapGet("/favicon.ico", () => Results.NoContent());
+    }
+
+    /// <summary>Ключ дросселя: только POST .../commands, по игроку или адресу.</summary>
+    private static string? CommandRateKey(HttpContext http)
+    {
+        var path = http.Request.Path.Value ?? string.Empty;
+        var isCommand = http.Request.Method == HttpMethods.Post &&
+            path.EndsWith("/commands", StringComparison.Ordinal);
+        return CommandRateKeys[isCommand](http);
+    }
+
+    private static readonly IReadOnlyDictionary<bool, Func<HttpContext, string?>> CommandRateKeys =
+        new Dictionary<bool, Func<HttpContext, string?>>
+        {
+            [false] = _ => null,
+            [true] = http => http.Request.Headers["X-Player-Id"].FirstOrDefault()
+                ?? http.User?.Identity?.Name
+                ?? http.Connection.RemoteIpAddress?.ToString()
+                ?? "local",
+        };
 
     internal static WebApplicationBuilder CreateBuilder(string[] args, MatchmakingOptions? matchmaking = null)
     {
@@ -84,6 +121,7 @@ public static class MatchHttp
     {
         // Запуск и проверка уникальности ID до приёма первого запроса.
         _ = app.Services.GetRequiredService<IMatchEndpoint>();
+        MatchLists[requireAccount](app);
         var matches = app.MapGroup("/api/matches/{matchId}");
         var accountKey = new object();
         MatchAccountGuards.GetValueOrDefault(requireAccount)?.Invoke(app, matches, accountKey);
@@ -95,7 +133,62 @@ public static class MatchHttp
             HttpResponses.Found(endpoint.Find(matchId, sequence)));
         matches.MapPost("/restart", (string matchId, IMatchEndpoint endpoint) =>
             RestartResults[endpoint.Restart(matchId)]);
+        matches.MapPost("/reset", (string matchId, MatchLifecycle lifecycle) =>
+            RestartResults[lifecycle.Reset(matchId)]);
+        matches.MapGet("", (string matchId, MatchLifecycle lifecycle) =>
+            HttpResponses.Found(lifecycle.Describe(matchId)));
+        matches.MapGet("/events", (string matchId, int? after, MatchLifecycle lifecycle) =>
+            HttpResponses.Found(lifecycle.Events(matchId, after ?? -1)));
+        matches.MapPost("/tick", (string matchId, MatchLifecycle lifecycle) =>
+        {
+            var result = lifecycle.Tick(matchId);
+            return TickResults[result is not null](result!);
+        });
+        matches.MapPost("/simulation/start", (string matchId, int? intervalMs, MatchLifecycle lifecycle) =>
+        {
+            var interval = TimeSpan.FromMilliseconds(Math.Max(1, intervalMs ?? 100));
+            var enabled = lifecycle.EnableAutoTick(matchId, interval);
+            return SimulationStartResults[enabled](matchId, interval);
+        });
+        matches.MapPost("/simulation/stop", (string matchId, MatchLifecycle lifecycle) =>
+            SimulationStopResults[lifecycle.DisableAutoTick(matchId)](matchId));
     }
+
+    /// <summary>Список матчей: в account-режиме требует авторизации.</summary>
+    private static readonly IReadOnlyDictionary<bool, Action<WebApplication>> MatchLists =
+        new Dictionary<bool, Action<WebApplication>>
+        {
+            [false] = app => app.MapGet("/api/matches",
+                (MatchLifecycle lifecycle) => Results.Ok(lifecycle.Summaries())),
+            [true] = app => app.MapGet("/api/matches",
+                (MatchLifecycle lifecycle) => Results.Ok(lifecycle.Summaries())).RequireAuthorization(),
+        };
+
+    private static readonly IReadOnlyDictionary<bool, Func<TickResult, IResult>> TickResults =
+        new Dictionary<bool, Func<TickResult, IResult>>
+        {
+            [false] = _ => Results.NotFound(),
+            [true] = result => Results.Ok(new MatchTickView(
+                result.CommandExecuted,
+                result.Envelope?.Sequence,
+                result.Envelope?.CommandKey,
+                result.Error?.Message)),
+        };
+
+    private static readonly IReadOnlyDictionary<bool, Func<string, TimeSpan, IResult>> SimulationStartResults =
+        new Dictionary<bool, Func<string, TimeSpan, IResult>>
+        {
+            [true] = (matchId, interval) => Results.Ok(new MatchSimulationView(
+                matchId, true, Convert.ToInt32(interval.TotalMilliseconds))),
+            [false] = (matchId, _) => Results.Conflict(new { error = $"Match '{matchId}' is not running." }),
+        };
+
+    private static readonly IReadOnlyDictionary<bool, Func<string, IResult>> SimulationStopResults =
+        new Dictionary<bool, Func<string, IResult>>
+        {
+            [true] = matchId => Results.Ok(new MatchSimulationView(matchId, false, 0)),
+            [false] = matchId => Results.NotFound(new { error = $"Match '{matchId}' was not found." }),
+        };
 
     internal static void ConfigureLocalBinding(WebApplicationBuilder builder)
     {
@@ -209,10 +302,20 @@ public static class MatchHttp
                 new { status = receipt.Status.ToString(), receipt.Sequence }, statusCode: 429),
             [EnqueueStatus.RejectedDuplicate] = ConflictReceipt,
             [EnqueueStatus.RejectedNotRunning] = ConflictReceipt,
+            [EnqueueStatus.RejectedMigrating] = UnavailableReceipt,
+            [EnqueueStatus.RejectedMaintenance] = UnavailableReceipt,
         };
 
-    private static MatchProfile Prepare(string path) =>
-        new(new DslCompiler(ArenaPolicies.Bindings).CompileFile(path));
+    private static IResult UnavailableReceipt(string _, MatchReceipt receipt) =>
+        Results.Json(new { status = receipt.Status.ToString(), receipt.Sequence }, statusCode: 503);
+
+    private static MatchProfile Prepare(string path)
+    {
+        var compiled = new DslCompiler(ArenaPolicies.Bindings).CompileFile(path);
+        var arena = compiled.ObjectCapabilities.Values.Any(keys =>
+            keys.Keys.Contains("Fire") || keys.Keys.Contains("Pulse"));
+        return new MatchProfile(compiled, arena);
+    }
 
     /// <summary>Разбор ключей хоста: --file добавляет DSL-файл, --server игнорируется,
     /// прочие аргументы передаются хосту.</summary>
@@ -280,12 +383,24 @@ public static class MatchHttp
             [(true, true)] = _ => ["http://localhost:5000"],
         };
 
-    private sealed record MatchProfile(CompiledGame Compiled)
+    private sealed record MatchProfile(CompiledGame Compiled, bool ArenaRules)
     {
         public GameDefinition Definition => Compiled.Definition;
         public GameBuilder Create(string id, IGameEventSink events) =>
-            new GameBuilder(id, AdapterFactoryBuilder.Create(typeof(MovementPolicies).Assembly), events)
-                .WithCompiledGame(Compiled);
+            ArenaRuleModes[ArenaRules](new GameBuilder(id,
+                AdapterFactoryBuilder.Create(typeof(MovementPolicies).Assembly), events)
+                .WithCompiledGame(Compiled));
+
+        private static readonly IReadOnlyDictionary<bool, Func<GameBuilder, GameBuilder>> ArenaRuleModes =
+            new Dictionary<bool, Func<GameBuilder, GameBuilder>>
+            {
+                [true] = builder => builder
+                    .WithRule(InertiaRule.Instance)
+                    .WithRule(CollisionCheckRule.Instance)
+                    .WithRule(ProjectileImpactRule.Instance)
+                    .WithWinCondition("arena.last-team", LastTeamStanding.Instance),
+                [false] = builder => builder,
+            };
     }
 }
 

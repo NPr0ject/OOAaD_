@@ -30,11 +30,21 @@ public sealed class ReloadingShootCommand : ICommand
             ?? throw new ArgumentException("Reload requires a mutable shooter.", nameof(item));
         _state = world ?? throw new ArgumentNullException(nameof(world));
         _reloadTicks = reloadTicks;
-        _shot = ammoCost == 0
-            ? new SpawnObjectCommand(world, projectileFactory, events, "ProjectileSpawned",
-                projectile => $"Projectile '{projectile.Id}' was spawned.")
-            : new ShootProjectileCommand(adapters, item, world, projectileFactory, events, ammoCost);
+        _shot = ShotCommands[ammoCost == 0](
+            adapters, item, world, projectileFactory, events, ammoCost);
     }
+
+    private static readonly IReadOnlyDictionary<bool,
+        Func<IAdapterFactory, IGameItem, IGameWorld, Func<IGameItem>, IGameEventSink, int, ICommand>> ShotCommands =
+        new Dictionary<bool,
+            Func<IAdapterFactory, IGameItem, IGameWorld, Func<IGameItem>, IGameEventSink, int, ICommand>>
+        {
+            [true] = (_, _, world, projectileFactory, events, _) =>
+                new SpawnObjectCommand(world, projectileFactory, events, "ProjectileSpawned",
+                    projectile => $"Projectile '{projectile.Id}' was spawned."),
+            [false] = (adapters, item, world, projectileFactory, events, ammoCost) =>
+                new ShootProjectileCommand(adapters, item, world, projectileFactory, events, ammoCost),
+        };
 
     public void Execute()
     {

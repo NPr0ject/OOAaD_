@@ -66,7 +66,7 @@ IoC.Resolve<ICommand>("Movement", obj) ◄────────┘
 
 Реализован первый рабочий вертикальный срез движка:
 
-* solution `AdaptiveGame/GameEngine.sln` и 15 проектов: 12 в `src/` и 3 в
+* solution `AdaptiveGame/GameEngine.sln` и 17 проектов: 14 в `src/` и 3 в
   `tests/`;
 * `GameEngine.Abstractions`: `ICommand`, `IGameItem`, `GameItem`, `GameWorld`,
   `PropertyKey`, `IScope`, порт `IRawScope`, `CommandEnvelope`, `GameDefinition`,
@@ -102,8 +102,8 @@ IoC.Resolve<ICommand>("Movement", obj) ◄────────┘
 * `GameEngine.Analyzers`: SOLID-анализатор GE0001–GE0004, подключённый к
   проектам `src/` как analyzer (`OutputItemType="Analyzer"`) из
   `src/Directory.Build.props` — зависимость времени сборки, не runtime;
-* `GameEngine.Tests` — 122 теста, `GameEngine.ArchTests` — 29 тестов,
-  `GameEngine.Analyzers.Tests` — 27 тестов, итого 178; `dotnet build` даёт
+* `GameEngine.Tests` — 340 тестов, `GameEngine.ArchTests` — 29 тестов,
+  `GameEngine.Analyzers.Tests` — 27 тестов, итого 396; `dotnet build` даёт
   0 warnings и 0 errors.
 
 Builder собирает `InitializeGameCommand` — macro из регистраций capability,
@@ -454,4 +454,7 @@ powershell -File AdaptiveGame\tools\verify.ps1
 
 Последний прогон (2026-11-29): сборка — 0 warnings и 0 errors; тесты — 122 + 29 +
 27 = 178 пройдено, 0 пропущено; `verify.ps1` — «Все проверки пройдены: 9».
+
+
+
 

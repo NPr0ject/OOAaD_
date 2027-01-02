@@ -29,7 +29,9 @@ internal sealed class AdapterPropertyDispatcher
         var isAccessor = method.IsSpecialName &&
             (method.Name.StartsWith("get_", StringComparison.Ordinal) ||
              method.Name.StartsWith("set_", StringComparison.Ordinal));
-        propertyName = isAccessor ? method.Name[4..] : string.Empty;
+        var name = string.Empty;
+        _ = !isAccessor || Flow.Once(() => name = method.Name[4..]);
+        propertyName = name;
         return isAccessor;
     }
 
@@ -38,13 +40,27 @@ internal sealed class AdapterPropertyDispatcher
         string propertyName,
         Type contractType,
         IGameItem item,
+        object?[] args) =>
+        Invokers[method.Name.StartsWith("get_", StringComparison.Ordinal)](
+            this, method, propertyName, contractType, item, args);
+
+    private static readonly IReadOnlyDictionary<bool,
+        Func<AdapterPropertyDispatcher, MethodInfo, string, Type, IGameItem, object?[], object?>> Invokers =
+        new Dictionary<bool,
+            Func<AdapterPropertyDispatcher, MethodInfo, string, Type, IGameItem, object?[], object?>>
+        {
+            [true] = (dispatcher, method, propertyName, contractType, item, _) =>
+                dispatcher.Read(item, contractType, propertyName, method.ReturnType),
+            [false] = (dispatcher, method, propertyName, contractType, item, args) =>
+                dispatcher.WriteAndReturnNull(item, contractType, propertyName, args),
+        };
+
+    private object? WriteAndReturnNull(
+        IGameItem item,
+        Type contractType,
+        string propertyName,
         object?[] args)
     {
-        if (method.Name.StartsWith("get_", StringComparison.Ordinal))
-        {
-            return Read(item, contractType, propertyName, method.ReturnType);
-        }
-
         Write(item, contractType, propertyName, args);
         return null;
     }

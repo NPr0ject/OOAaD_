@@ -17,11 +17,24 @@ public sealed record AdminRestoreGame(string MatchId, bool Restored, string? Rea
 /// <summary>Итог restore: сколько игр восстановлено и сколько пропущено.</summary>
 public sealed record AdminRestoreResult(int Restored, int Skipped, IReadOnlyList<AdminRestoreGame> Games);
 
-/// <summary>Сводка админ-state: состояние сервера и список игр с закреплением за воркерами.</summary>
-public sealed record AdminStateDocument(string ServerState, IReadOnlyList<AdminMatchInfo> Matches);
+/// <summary>Сводка админ-state: состояние сервера, воркеры и список игр с закреплением.</summary>
+public sealed record AdminStateDocument(string ServerState, IReadOnlyList<AdminMatchInfo> Matches)
+{
+    /// <summary>Снимки воркеров пула (заполняются серверным режимом).</summary>
+    public IReadOnlyList<WorkerSnapshot> Workers { get; init; } = Array.Empty<WorkerSnapshot>();
 
-/// <summary>Строка сводки по одной игре: идентификатор и номер воркера (-1, если матч снят).</summary>
-public sealed record AdminMatchInfo(string Id, int Placement);
+    /// <summary>Журнал завершённых переносов матчей (последние 100).</summary>
+    public IReadOnlyList<MigrationJournalEntry> Migrations { get; init; } = Array.Empty<MigrationJournalEntry>();
+}
+
+/// <summary>Строка сводки по одной игре: идентификатор, воркер и краткое состояние.</summary>
+public sealed record AdminMatchInfo(string Id, int Placement)
+{
+    public string? Status { get; init; }
+    public int Tick { get; init; }
+    public int QueueCount { get; init; }
+    public bool AutoTick { get; init; }
+}
 
 /// <summary>
 /// Админ-операции над всеми играми сервера: полный снимок, восстановление из
@@ -71,29 +84,104 @@ public static class AdminHttp
         var dump = app.MapPost("/api/admin/dump", Dump);
         var restore = app.MapPost("/api/admin/restore", (Delegate)Restore);
         var state = app.MapGet("/api/admin/state", State);
+        var migrate = app.MapPost("/api/admin/matches/{matchId}/migrate", Migrate);
+        var scale = app.MapPost("/api/admin/workers/scale", Scale);
 
         // Authenticated-режим: админ-операции только для вошедших аккаунтов;
         // локальный серверный режим без аккаунтов оставляет эндпоинты открытыми.
-        if (requireAuthorization)
-        {
-            dump.RequireAuthorization();
-            restore.RequireAuthorization();
-            state.RequireAuthorization();
-        }
+        AuthorizationAppliers[requireAuthorization](new[] { dump, restore, state, migrate, scale });
     }
+
+    private static readonly IReadOnlyDictionary<bool, Action<RouteHandlerBuilder[]>> AuthorizationAppliers =
+        new Dictionary<bool, Action<RouteHandlerBuilder[]>>
+        {
+            [false] = _ => { },
+            [true] = builders =>
+            {
+                foreach (var builder in builders)
+                {
+                    builder.RequireAuthorization();
+                }
+            },
+        };
+
+    /// <summary>Перенос матча на другого воркера; 404/409/400 по итогу операции.</summary>
+    public static IResult Migrate(string matchId, MigrateMatchRequest request, HttpContext http)
+    {
+        var lifecycle = http.RequestServices.GetService<MatchLifecycle>();
+        return MigrationResults[lifecycle is not null](lifecycle, matchId, request.WorkerId);
+    }
+
+    private static IResult MigrateCore(MatchLifecycle? lifecycle, string matchId, int workerId) =>
+        HandoffResults[lifecycle!.Migrate(matchId, workerId)](matchId, workerId, lifecycle);
+
+    private static readonly IReadOnlyDictionary<bool, Func<MatchLifecycle?, string, int, IResult>> MigrationResults =
+        new Dictionary<bool, Func<MatchLifecycle?, string, int, IResult>>
+        {
+            [false] = (_, _, _) => Unsupported!,
+            [true] = MigrateCore,
+        };
+
+    private static readonly IReadOnlyDictionary<HandoffStatus, Func<string, int, MatchLifecycle, IResult>> HandoffResults =
+        new Dictionary<HandoffStatus, Func<string, int, MatchLifecycle, IResult>>
+        {
+            [HandoffStatus.Moved] = (matchId, _, lifecycle) =>
+                Results.Accepted($"/api/matches/{Uri.EscapeDataString(matchId)}",
+                    new { matchId, placement = lifecycle.PlacementOf(matchId), status = "Migrating" }),
+            [HandoffStatus.SameWorker] = (_, workerId, _) =>
+                Results.Ok(new { workerId, status = "SameWorker" }),
+            [HandoffStatus.NotFound] = (matchId, _, _) =>
+                Results.NotFound(new { error = $"Match '{matchId}' was not found." }),
+            [HandoffStatus.UnknownWorker] = (_, workerId, _) =>
+                Results.BadRequest(new { error = $"Worker {workerId} does not exist." }),
+            [HandoffStatus.NotRunning] = (_, _, _) =>
+                Results.Conflict(new { error = "Server is not running." }),
+            [HandoffStatus.Migrating] = (matchId, _, _) =>
+                Results.Conflict(new { error = $"Match '{matchId}' is already migrating." }),
+        };
+
+    /// <summary>Изменение размера пула воркеров (увеличение/уменьшение числа потоков).</summary>
+    public static IResult Scale(ScaleWorkersRequest request, HttpContext http)
+    {
+        var lifecycle = http.RequestServices.GetService<MatchLifecycle>();
+        return ScaleResults[lifecycle is not null](lifecycle, request.Count);
+    }
+
+    private static readonly IReadOnlyDictionary<bool, Func<MatchLifecycle?, int, IResult>> ScaleResults =
+        new Dictionary<bool, Func<MatchLifecycle?, int, IResult>>
+        {
+            [false] = (_, _) => Unsupported!,
+            [true] = (lifecycle, count) => ScaleCounts![count > 0](
+                lifecycle ?? throw new InvalidOperationException(), count),
+        };
+
+    private static readonly IReadOnlyDictionary<bool, Func<MatchLifecycle, int, IResult>> ScaleCounts =
+        new Dictionary<bool, Func<MatchLifecycle, int, IResult>>
+        {
+            [true] = (lifecycle, count) => Results.Ok(new { workers = lifecycle.ScaleWorkers(count) }),
+            [false] = (_, _) => Results.BadRequest(new { error = "Worker count must be positive." }),
+        };
 
     /// <summary>Режим dump: серверный — снимок всех матчей, single — снимок единственной игры.</summary>
     private static readonly IReadOnlyDictionary<bool, Func<HttpContext, MatchLifecycle?, IResult>> Dumps =
         new Dictionary<bool, Func<HttpContext, MatchLifecycle?, IResult>>
         {
-            [true] = (_, lifecycle) => Results.Ok(DumpDocument(lifecycle!)),
+            [true] = (_, lifecycle) => ServerDump(lifecycle!),
             [false] = SingleDump,
         };
+
+    private static IResult ServerDump(MatchLifecycle lifecycle)
+    {
+        using (lifecycle.EnterMaintenance())
+        {
+            return Results.Ok(DumpDocument(lifecycle));
+        }
+    }
 
     /// <summary>Единый отказ admin-restore в single-режиме: публичного API запуска
     /// из произвольного снимка у single-хостинга нет.</summary>
     private static readonly IResult Unsupported = Results.Json(
-        new { error = "admin restore is available in server hosting mode" }, statusCode: 501);
+        new { error = "admin restore is available in server hosting mode" }, statusCode: 501)!;
 
     /// <summary>Тело restore: пустой или нечитаемый документ — 400.</summary>
     private static readonly IReadOnlyDictionary<bool, Func<MatchLifecycle, AdminDumpDocument?, IResult>> RestoreBodies =
@@ -149,11 +237,14 @@ public static class AdminHttp
     {
         try
         {
-            var outcomes = games.Select(entry => RestoreOne(lifecycle, entry)).ToArray();
-            return Results.Ok(new AdminRestoreResult(
-                outcomes.Count(outcome => outcome.Restored),
-                outcomes.Count(outcome => !outcome.Restored),
-                outcomes));
+            using (lifecycle.EnterMaintenance())
+            {
+                var outcomes = games.Select(entry => RestoreOne(lifecycle, entry)).ToArray();
+                return Results.Ok(new AdminRestoreResult(
+                    outcomes.Count(outcome => outcome.Restored),
+                    outcomes.Count(outcome => !outcome.Restored),
+                    outcomes));
+            }
         }
         catch (Exception error) when (error is JsonException or ArgumentException or InvalidOperationException)
         {
@@ -179,8 +270,20 @@ public static class AdminHttp
     private static AdminStateDocument ServerStateDocument(MatchLifecycle lifecycle) => new(
         lifecycle.ServerState.ToString(),
         lifecycle.MatchIds
-            .Select(id => new AdminMatchInfo(id, lifecycle.PlacementOf(id)))
-            .ToArray());
+            .Select(id => lifecycle.Describe(id))
+            .Where(state => state is not null)
+            .Select(state => new AdminMatchInfo(state!.Id, state.Placement)
+            {
+                Status = state.Status,
+                Tick = state.Tick,
+                QueueCount = state.QueueCount,
+                AutoTick = state.AutoTick,
+            })
+            .ToArray())
+    {
+        Workers = lifecycle.WorkerSnapshots(),
+        Migrations = lifecycle.Migrations,
+    };
 
     private static AdminStateDocument SingleStateDocument(GameHttpRuntime game)
     {
